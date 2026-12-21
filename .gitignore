@@ -1,0 +1,55 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Spike 产物（截图 / 拖放记录）
+.spike/
+
+# 本机私有文件（不入库）
+SPIKE-REPORT.md
+.zcode/plans/
+.commandcode/taste/
+
+# 每个开发者自己的 cargo 配置（镜像 / 代理）
+src-tauri/.cargo/config.toml
+
+# `tauri icon` 顺带生成的移动端图标（本项目是桌面应用，用不上）
+src-tauri/icons/android/
+src-tauri/icons/ios/
+
+# 本地环境变量 / 密钥
+.env
+.env.*
+!.env.example
+
+# 本地构建 / 临时产物
+/build/
+
+# AI 编码工具的本地目录（不入库）
+.opencode/
+.claude/
+.cursor/
+.windsurf/
+.codex/
+

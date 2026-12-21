@@ -1,0 +1,354 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI",
+    system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ball-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* ===== 液态组 ===== */
+
+/* 缩放作用在整个 root 上，形状层与内容层在同一个 transform 下，
+   所以拖动/hover 反馈与液态轮廓永远同步。 */
+.gooey-root {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 288px;
+  height: 288px;
+}
+
+/* 收起瞬间：整层液态 + 主球一起下沉再回弹（官方 Anticipation on close）。
+   必须动整个液态层 —— 收起时 6 个 blob 都叠在球心，只动球那一个只会在合并
+   轮廓里拉变形，读不出「压下去」的重量感。
+   长写法是故意的：WebKit 对 animation 简写里的 var() 解析会失败退化成 0s。 */
+@keyframes qrt-anticipate {
+  0% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(var(--qrt-anticip-px, 5px));
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+/* [data-gooey-svg] 是库根 svg 自带的属性，不用额外 hook。
+   `.ball-sheen` 必须一起动 —— 它是独立画的一层球面高光，漏掉就会和球脱开。 */
+.gooey-root[data-anticipating="true"] [data-gooey-svg],
+.gooey-root[data-anticipating="true"] .ball-btn,
+.gooey-root[data-anticipating="true"] .ball-sheen {
+  animation-name: qrt-anticipate;
+  animation-duration: var(--qrt-anticip-ms, 700ms);
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gooey-root[data-anticipating="true"] [data-gooey-svg],
+  .gooey-root[data-anticipating="true"] .ball-btn,
+  .gooey-root[data-anticipating="true"] .ball-sheen {
+    animation: none;
+  }
+
+  .ball-root[data-pulsing="true"] [data-gooey-svg],
+  .ball-root[data-pulsing="true"] .ball-btn,
+  .ball-root[data-pulsing="true"] .ball-sheen {
+    animation: none;
+  }
+}
+
+/* ===== 按钮 ===== */
+
+/* 按钮铺满 Liquid.Item 的 wrapper（48/56px），不要绝对定位 ——
+   wrapper 已经定位好了，按钮再 absolute 会以 Liquid 组为包含块变成整窗大小。 */
+.node-btn,
+.ball-btn {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--node-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.node-btn {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  box-shadow: inset 0 0 1px 1px rgba(255, 255, 255, 0.9);
+  scale: 1;
+  opacity: 1;
+
+  transition:
+    opacity 140ms ease-out,
+    scale 0.24s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.2s ease,
+    box-shadow 0.2s ease;
+  /* 记得和上面的 4 个属性一一对应，只延迟 opacity */
+  transition-delay: var(--label-delay, 0ms), 0ms, 0ms, 0ms;
+}
+
+.node-btn[data-dropping="true"] {
+  /* ✅ 关键：填上和底层液态球完全一致的白底色，实体跟着一起变大，空隙立刻消失 */
+  background-color: var(--ball-fill);
+  scale: 1.15;
+
+  /* 稍微调轻一点底部暗面透明度（0.22 → 0.10），在白球上会比深蓝球更干净通透 */
+  box-shadow:
+    0 8px 22px rgba(78, 107, 242, 0.35),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.8),
+    inset 0 -8px 14px rgba(15, 26, 85, 0.10);
+}
+
+.node-btn:focus-visible,
+.ball-btn:focus-visible {
+  box-shadow: 0 0 0 2px var(--node-ring);
+}
+
+.ball-btn {
+  cursor: grab;
+}
+
+/* 球的内高光：画在液态轮廓之上、小机器人之下，不参与滤镜。
+   边缘那圈 1px 亮边不在这里 —— 它由 liquid-gooey 的 shadow inset 统一画在
+   合并轮廓上（球 + 子球同一条边）。这里只补顶面高光与底部暗面，营造体积。 */
+.ball-sheen {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -10px 16px rgba(0, 0, 0, 0.12);
+  transition: transform 160ms ease-out;
+}
+
+.ball-btn[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+/* 球里的小机器人（BotAvatar）常驻：待机 = default，识别中 = working。
+   球面本身保留，所以液态轮廓和阴影都不变，只是球里的内容换成了这个 3D 小玩具。
+
+   注意不要加 overflow: hidden —— BotAvatar 的 canvas 会画得比盒子大一圈
+   （跳起/翻转时不被裁掉），再用负 margin 拉回来；裁切会把它的边缘切平。
+   pointer-events: none 让拖拽/右键仍然由下层的 .ball-btn 接收。 */
+.ball-orb {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.ball-orb canvas {
+  display: block;
+}
+
+/* 探针用的圆（?probe=gooey），不参与产品 UI */
+.probe-dot {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* ===== 自绘右键菜单 ===== */
+/* 不用系统原生菜单：NOACTIVATE 窗口上会被系统立刻取消，这正是旧版「右键没反应」的根因 */
+
+.ctx-menu {
+  position: absolute;
+  min-width: 132px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  box-shadow: var(--menu-shadow);
+  color: var(--menu-text);
+  font-size: 13px;
+  z-index: 50;
+}
+
+.ctx-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-menu button:hover {
+  background: var(--menu-hover);
+}
+
+.ctx-menu hr {
+  margin: 5px 4px;
+  border: 0;
+  border-top: 1px solid var(--menu-border);
+}
+
+/* 落点 / 类型不符 / 二次启动提示：悬浮在球组下方的信息条 */
+.drop-hint {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 14px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 6px 16px -3px rgba(15, 23, 42, 0.08);
+  color: var(--menu-text);
+  font-size: 12px;
+  line-height: 1.45;
+  z-index: 40;
+  pointer-events: none;
+}
+
+.drop-hint b {
+  color: var(--ball-drop-text);
+}
+
+/* 类型不符（拖入不支持的文件）：红色描边 + 红字 */
+.drop-hint[data-tone="error"] {
+  border-color: var(--danger);
+}
+
+.drop-hint[data-tone="error"] b {
+  color: var(--danger);
+}
+
+/* 默认预设节点右上角的 * 角标：拖入文件落空白处用的就是它 */
+.node-star {
+  position: absolute;
+  top: 1px;
+  right: 7px;
+  color: var(--accent);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* 又一次启动（单实例）：整组液态 + 球一起脉冲两下。
+   和收起的下沉动画动同一批元素，谁后声明谁生效 —— 脉冲在文件后面，覆盖下沉。 */
+@keyframes qrt-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.12);
+  }
+}
+
+.ball-root[data-pulsing="true"] [data-gooey-svg],
+.ball-root[data-pulsing="true"] .ball-btn,
+.ball-root[data-pulsing="true"] .ball-sheen {
+  animation-name: qrt-pulse;
+  animation-duration: 900ms;
+  animation-iteration-count: 2;
+  animation-timing-function: ease-in-out;
+  animation-fill-mode: both;
+}
+
+/* 拖放诊断叠加层（?debug=1）：把事件直接画在屏幕上，方便截图判断 */
+.drop-debug {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 40px; /* 让开 DebugHud 那一行，两个 HUD 不叠字 */
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #e6f0ff;
+  font: 10px/1.45 ui-monospace, Consolas, monospace;
+  z-index: 70;
+  pointer-events: none;
+  word-break: break-all;
+}
+
+.drop-debug-head {
+  color: #9dffb0;
+  margin-bottom: 2px;
+}
+
+.drop-debug-row {
+  white-space: pre-wrap;
+}
+
+.drop-debug-row.is-enter b {
+  color: #7ee787;
+}
+.drop-debug-row.is-over b {
+  color: #79c0ff;
+}
+.drop-debug-row.is-drop b {
+  color: #ffd479;
+}
+.drop-debug-row.is-leave b {
+  color: #ff9b8a;
+}
+.drop-debug-row.is-paths b {
+  color: #d2a8ff;
+}
+
+/* 调试叠加层（?debug=1 时显示） */
+.debug-hud {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #9dffb0;
+  font: 11px/1.4 ui-monospace, Consolas, monospace;
+  z-index: 60;
+  pointer-events: none;
+}

@@ -1,0 +1,83 @@
+/* 常驻警告气泡（通用组件 BubbleToast，见 components/ui/BubbleToast.tsx）。
+   矩形气泡 + 底边中心朝下的小尖角，吸在锚点容器（position: relative）的上沿居中。
+   底色用 danger-soft、描边和文字用 danger，左侧红色圆底白感叹号。
+   颜色全部来自 tokens.css，这里不写字面量。 */
+
+.bubble-toast {
+  /* 双三角形尖角要用的两个颜色：描边色（外圈）与填充色（内圈） */
+  --bubble-bg: var(--danger-soft);
+  --bubble-border: var(--danger);
+
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 12px 7px 8px;
+  border: 1px solid var(--bubble-border);
+  border-radius: 10px;
+  background: var(--bubble-bg);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  pointer-events: none;
+  animation: bubble-in 140ms var(--ease-out-soft) both;
+}
+
+/* 尖角两层：外圈用描边色（比内圈大 1px 多），内圈用底色盖出 1px 描边边线 */
+.bubble-toast::before {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top-color: var(--bubble-border);
+}
+
+.bubble-toast::after {
+  content: "";
+  position: absolute;
+  top: calc(100% - 1.5px);
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--bubble-bg);
+}
+
+.bubble-toast-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: var(--accent-contrast);
+}
+
+.bubble-toast-message {
+  min-width: 0;
+}
+
+@keyframes bubble-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(3px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble-toast {
+    animation: none;
+  }
+}

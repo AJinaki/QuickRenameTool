@@ -1,0 +1,1166 @@
+/* 设置窗口（label = "settings"）。
+   窗口 480×720，decorations:false：标题行兼作标题栏，✕（放弃）/ ✓（保存）在左下 / 右下。
+
+   结构：
+     .settings-root
+       ├─ .settings-scroll > .settings-content   可滚动的内容区；底部给悬浮按钮留出白区
+       ├─ .settings-error                         保存失败时的提示
+       └─ .settings-foot                          悬浮在最上层：左下 ✕ / 右下 ✓
+
+   三个动效组件（滑动标签 / 手风琴 / 卡片堆叠）移植自 transitions.dev，
+   时长、缓动、位移都是官方默认值，放在 tokens.css 的动效令牌里。
+   颜色、阴影全部来自 tokens.css，这里不写字面量。 */
+
+.settings-root {
+  /* 顶部和左右的内边距：标题栏拖动区要用负外边距把它们一并划进来（见 .settings-head） */
+  --content-pad-top: 23px;
+  --content-pad-x: 25px;
+
+  position: fixed;
+  inset: 0;
+  background: var(--page-bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+.settings-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  /* 悬停显现的细滚动条：默认透明，不抢内容 */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.settings-scroll:hover {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.settings-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.settings-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.settings-scroll::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 999px;
+}
+
+.settings-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+/* padding-bottom 是给悬浮的 ✕ / ✓ 留的白区（按钮 40 + 距底 24 + 上方余量） */
+.settings-content {
+  padding: var(--content-pad-top) var(--content-pad-x) 80px;
+}
+
+/* ===== 标题行（兼窗口的标题栏） ===== */
+
+/* 与重命名页同一个做法：data-tauri-drag-region="deep"，负外边距把标题上方的留白和
+   左右留白都划进命中区（权限见 src-tauri/capabilities/settings.json）。 */
+.settings-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: var(--content-pad-top) var(--content-pad-x) 0;
+  margin: calc(-1 * var(--content-pad-top)) calc(-1 * var(--content-pad-x)) 21px;
+}
+
+.settings-title {
+  display: flex;
+  align-items: center;
+  column-gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--text);
+}
+
+/* ===== 通用行 / 分区 ===== */
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* 分区之间的间距（与重命名页的分区一致，都是 28px 一档） */
+.acc-stack,
+.settings-section {
+  margin-top: 28px;
+}
+
+.settings-label {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.settings-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  /* 说明里有关键信息（要重启才生效），不能用太浅的灰 */
+  color: var(--text-secondary);
+}
+
+.settings-kw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.settings-kw-row .settings-label {
+  margin: 0;
+}
+
+.settings-switches {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+/* ===== 圆形悬浮按钮（样式同重命名页的 .rename-nav / .rename-close） ===== */
+
+.circle-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--float-button-border);
+  border-radius: 999px;
+  background: var(--float-button-bg);
+  color: var(--float-button-color);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 160ms ease, transform 160ms ease, opacity 160ms ease,
+    background-color 160ms ease, color 160ms ease;
+  filter: drop-shadow(var(--float-glow) 0px 6px 16px);
+}
+
+.circle-btn:hover:not(:disabled) {
+  box-shadow: var(--float-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.circle-btn:active:not(:disabled) {
+  box-shadow: var(--float-shadow-active);
+  transform: translateY(0);
+}
+
+.circle-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* 到头了（预设已满）：变淡、不抬升 */
+.circle-btn:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* 浅红圆 + 红 ×：删除、放弃修改 */
+.circle-btn--danger:hover:not(:disabled)  {
+  border-color: transparent;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* 浅红圆 + 红 ×：删除、放弃修改 */
+.circle-btn--danger {
+  border-color: transparent;
+  /* background: var(--danger-soft); */
+  color: var(--danger);
+}
+
+/* 对勾（保存 ✓）：配色走单独的「对勾按钮」令牌（见 tokens.css），
+   使用 tokens.css 的「对勾按钮」令牌 */
+.circle-btn--confirm {
+  border-color: var(--check-border);
+  background: var(--check-bg);
+  color: var(--check-color);
+  /* 盖掉 .circle-btn 的通用投影，换成对勾自己的那层彩色投影 */
+  filter: drop-shadow(var(--check-glow) 0px 6px 16px);
+  transition: box-shadow 160ms ease, transform 160ms ease, opacity 160ms ease,
+    background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.circle-btn--confirm:hover:not(:disabled) {
+  border-color: var(--check-border-hover);
+  background: var(--check-bg-hover);
+  color: var(--check-color-hover);
+}
+
+/* 按下态：图钉标在「这个预设已经是默认预设」上 */
+.circle-btn[aria-pressed="true"] {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* ===== 滑动标签（Tabs sliding，官方样式） ===== */
+
+.tabs {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 48px;
+  background: var(--tabs-bar-bg);
+}
+
+.tabs-pill {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 30px;
+  width: 0;
+  background: var(--tabs-pill-bg);
+  border-radius: 48px;
+  transform: translateX(0);
+  transition: transform var(--tabs-dur) var(--ease-out-soft),
+    width var(--tabs-dur) var(--ease-out-soft);
+  will-change: transform, width;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* 官方的标签是「文字 + 左右 12px 内边距」；这里只有图标，所以给固定宽度 */
+.tab {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 48px;
+  background: transparent;
+  color: var(--tabs-text-muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--tabs-dur) var(--ease-out-soft);
+}
+
+.tab:not([aria-selected="true"]):hover,
+.tab[aria-selected="true"] {
+  color: var(--tabs-text-active);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ===== 手风琴（Accordion，官方样式；外面多一层卡片底） ===== */
+
+.acc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.acc {
+  border-radius: 18px;
+  background: var(--float-bg);
+  box-shadow: var(--float-shadow);
+}
+
+.acc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 18px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.acc-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.acc-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.acc-chevron {
+  display: inline-flex;
+  flex: none;
+  transform: scaleY(1);
+  transform-origin: center;
+  color: var(--text-secondary);
+  transition: transform var(--acc-chevron) var(--ease-out-soft);
+}
+
+.acc-chevron path {
+  vector-effect: non-scaling-stroke;
+}
+
+.acc[data-open="true"] .acc-chevron {
+  transform: scaleY(-1);
+}
+
+/* 展开与收起：0fr → 1fr，内容同时淡入并从模糊变清晰 */
+.acc-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--acc-collapse) var(--ease-out-soft);
+}
+
+.acc[data-open="true"] .acc-panel {
+  grid-template-rows: 1fr;
+  transition-duration: var(--acc-expand);
+}
+
+.acc-panel-inner {
+  overflow: hidden;
+  opacity: 0;
+  filter: blur(2px);
+  transition: opacity var(--acc-collapse) var(--ease-out-soft),
+    filter var(--acc-collapse) var(--ease-out-soft);
+}
+
+.acc[data-open="true"] .acc-panel-inner {
+  opacity: 1;
+  filter: blur(0);
+  transition-duration: var(--acc-expand);
+}
+
+.acc-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  /* 内边距要把按钮的投影留在 .acc-panel-inner（overflow: hidden）的裁剪框里：
+     drop-shadow(0 6px 16px) 向下要伸约 22px、向上/两侧有 16px 的模糊光晕，
+     上边距太小的话头部的按钮就会「盖住」第一行按钮的阴影，底部则被下一张卡裁掉 */
+  padding: 10px 18px 24px;
+}
+
+/* 状态徽标：已配置 = 强调色，未配置 = 危险色，缓存条数 = 绿色，已关闭 = 警告色 */
+.cred-badge {
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.cred-badge.is-ok {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.cred-badge.is-missing {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.cred-badge.is-count {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.cred-badge.is-off {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.cred-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.cred-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.cred-env {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--switch-well);
+  color: var(--text-secondary);
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+}
+
+.cred-state {
+  flex: none;
+}
+
+.cred-state.is-ok {
+  color: var(--accent);
+}
+
+.cred-state.is-missing {
+  color: var(--danger);
+}
+
+/* 胶囊按钮（复制变量名 / 打开环境变量设置）：外观同重命名页的 .chip */
+.pill-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--chip-border);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  /* 与 .chip 一样，靠这层彩色投影和白色卡片底分开 */
+  filter: drop-shadow(var(--chip-glow) 0px 6px 16px);
+  transition: background-color 120ms ease, border-color 120ms ease,
+    transform 120ms ease;
+}
+
+.pill-btn:hover {
+  background: var(--chip-bg-hover);
+}
+
+.pill-btn:active {
+  transform: scale(0.97);
+}
+
+.pill-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ===== 输入框 ===== */
+
+/* 白色悬浮胶囊（质感同重命名页底栏的文件名输入框） */
+.text-input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--input-inset-border);
+  border-radius: 999px;
+  background: var(--input-inset-bg);
+  color: var(--float-button-color);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  box-shadow:
+    inset 0 2px 4px var(--input-inset-shadow1),  /* 柔和的凹槽深度感 */
+    inset 0 1px 1px var(--input-inset-shadow2);  /* 紧贴上边缘的细微暗线 */
+  outline: none;
+  /* 窗口整体禁选，但输入框必须能选能改 */
+  -webkit-user-select: text;
+  user-select: text;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.text-input::placeholder {
+  color: var(--text-muted);
+}
+
+.text-input:hover {
+  background-color: var(--input-inset-bg-hover);
+  border-color: var(--input-inset-border-hover);
+}
+
+/* 聚焦输入状态：恢复白底 + 主题蓝光晕，反馈清晰 */
+.text-input:focus {
+  background-color: var(--input-inset-bg-focus);
+  box-shadow:
+    inset 0 11px 11px var(--input-inset-shadow1-focus),  /* 柔和的凹槽深度感 */
+    0 0 10px 5px var(--input-inset-shadow2-focus)
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.field-label {
+  flex: none;
+  width: 60px;
+  font-size: 13px;
+  font-weight: bold;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.tag-input-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* 分隔符输入框：整行铺满，质感同标签输入框。
+   外面包一层 relative 容器，校验气泡（.bubble-toast）吸在输入框上方居中 */
+.settings-separator-wrap {
+  position: relative;
+}
+
+.settings-separator {
+  width: 100%;
+}
+
+/* 与右边的 40px 圆形按钮等高 */
+.tag-input {
+  height: 40px;
+}
+
+/* ===== 预设卡片堆叠（Banner stacking，官方样式 + 循环切换） ===== */
+
+/* 列随行拉伸到舞台的高度，两枚按钮分别钉在顶边和底边 */
+.preset-row {
+  align-items: stretch;
+}
+
+.preset-side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+/* 浅色圆角舞台：卡片落在里面，后面的卡片向上露头/展开（绝对定位覆盖，不撑动布局） */
+.stack-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding: 38px 20px 16px;
+  border-radius: 24px;
+  background: var(--stage-bg);
+  /* 展开时浮在上方内容之上 */
+  z-index: 5;
+  --count: 1;
+}
+
+.stack {
+  position: relative;
+  height: 48px;
+}
+
+.stack-banner {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  transform-origin: 50% 100%;
+  filter: blur(0);
+  will-change: transform, opacity, filter;
+  transition: transform var(--stack-open) var(--ease-out-soft),
+    opacity var(--stack-open) var(--ease-out-soft),
+    filter var(--stack-open) var(--ease-out-soft);
+  /* 层级/姿态由 --depth（0 = 最前）驱动，支持 N 张 */
+  --depth: 0;
+  z-index: calc(20 - var(--depth));
+  transform: translateY(calc(var(--stack-peek) * var(--depth) * -1))
+    scale(calc(1 - var(--stack-depth-scale) * min(var(--depth), 3)));
+  opacity: calc(1 - var(--stack-depth-fade) * min(var(--depth), 2.5));
+  filter: blur(calc(var(--stack-depth1-blur) * min(var(--depth), 2)));
+}
+
+.stack-banner[data-depth="0"] {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  filter: blur(0);
+}
+
+/* 折叠时只露出前两张后卡片的边缘，其余隐藏（但保留在 DOM 中以便动画/切换） */
+.stack:not(.is-spread) .stack-banner:not([data-depth="0"]):not([data-depth="1"]):not([data-depth="2"]) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.stack-banner:not([data-depth="0"]) {
+  cursor: pointer;
+}
+
+/* 鼠标移入：全部卡片向上逐张展开、变清晰（覆盖在上方，不撑动布局） */
+.stack.is-spread .stack-banner {
+  opacity: 1;
+  filter: blur(0);
+  pointer-events: auto;
+  transform: translateY(calc((100% + var(--stack-spread-gap)) * var(--depth) * -1)) scale(1);
+}
+
+/* 进场 / 退场姿态。写在最后，并且把展开态的选择器也列上，
+   展开时点后面的卡片会同时发生「新卡片进场」和「展开」，进场姿态不能被展开规则盖掉 */
+.stack .stack-banner.is-enter,
+.stack.is-spread .stack-banner.is-enter {
+  transition: none;
+  transform: translateY(var(--stack-rise)) scale(var(--stack-scale));
+  opacity: 0;
+  filter: blur(var(--stack-blur));
+}
+
+.stack .stack-banner.is-enter-back,
+.stack.is-spread .stack-banner.is-enter-back {
+  transition: none;
+  transform-origin: 50% 100%;
+  transform: translateY(calc((100% + var(--stack-spread-gap)) * var(--count) * -1))
+    scale(calc(1 - var(--stack-depth-scale) * 2));
+  opacity: 0;
+  filter: blur(var(--stack-blur));
+}
+
+.stack .stack-banner.is-leaving,
+.stack.is-spread .stack-banner.is-leaving {
+  z-index: 0;
+  transform-origin: 50% 100%;
+  transform: translateY(calc((100% + var(--stack-spread-gap)) * var(--count) * -1))
+    scale(calc(1 - var(--stack-depth-scale) * 2));
+  opacity: 0;
+  filter: blur(var(--stack-blur));
+  transition-duration: var(--stack-close);
+  pointer-events: none;
+}
+
+.stack-banner-name {
+  max-width: 80%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stack-card-inner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 7px 0 9px;
+}
+
+.stack-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+
+/* 默认预设的图钉角标：名字右侧，图钉顺时针转 45°（钉头朝左下、针尖朝右上） */
+.stack-card-default-pin {
+  flex: none;
+  color: var(--accent);
+  transform: rotate(45deg);
+  margin-left: 5px;
+}
+
+.stack-card-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.stack-card-input::selection {
+  background: var(--accent-soft);
+}
+
+/* 卡片上的重命名 / 删除按钮 */
+.stack-card-btn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.stack-card-btn:hover:not(:disabled) {
+  background: var(--chip-bg-hover);
+  color: var(--text);
+}
+
+.stack-card-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.stack-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 删除：浅红圆底 + 红 × */
+.stack-card-btn--danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.stack-card-btn--danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+/* ===== 可拖动排序的胶囊 ===== */
+
+.tag-row {
+  margin-top: 10px;
+}
+
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px 0 14px;
+  border: 1px solid var(--chip-border);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  /* 拖动排序时不能让浏览器把手势当成滚动 */
+  touch-action: none;
+  filter: drop-shadow(var(--float-glow) 0px 6px 16px);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+/* dnd-kit：被拿起来的那一个 */
+.tag-chip[aria-pressed="true"] {
+  cursor: grabbing;
+  box-shadow: var(--float-shadow-hover);
+}
+
+.tag-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tag-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 右侧的 ×：平时是灰的；悬停在 × 上时整个胶囊变淡红、描红边，× 变红 */
+.tag-chip-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--tag-x);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 120ms ease;
+}
+
+.tag-chip:has(.tag-chip-x:hover) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+}
+
+.tag-chip:has(.tag-chip-x:hover) .tag-chip-x {
+  color: var(--danger);
+}
+
+.tag-chip-x:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+
+/* ===== 底部的 ✕ / ✓ ===== */
+
+/* 容器不拦截点击：空隙处的点击落到下面的内容上 */
+.settings-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  z-index: 20;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 var(--content-pad-x);
+  pointer-events: none;
+}
+
+.settings-foot > * {
+  pointer-events: auto;
+}
+
+/* 保存失败的提示：打在两个按钮上方，盖在滚动区之上 */
+.settings-error {
+  position: absolute;
+  left: var(--content-pad-x);
+  right: var(--content-pad-x);
+  bottom: 78px;
+  z-index: 21;
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+  color: var(--danger);
+}
+
+/* ===== Toast（导入 / 导出结果提示） ===== */
+
+/* 视口沿用报错的位置：footer 上方居中；容器不拦截点击，只有 toast 本体接收 */
+.toast-viewport {
+  position: absolute;
+  left: var(--content-pad-x);
+  right: var(--content-pad-x);
+  bottom: 78px;
+  z-index: 21;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 10px 16px 10px 12px;
+  border: 1px solid var(--float-border);
+  border-radius: 999px;
+  background: var(--float-bg);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  will-change: transform, opacity, filter;
+}
+
+.toast-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+}
+
+.toast-icon--success {
+  background: #35ba00;
+}
+
+.toast-icon--error {
+  background: #e63e3c;
+}
+
+.toast-icon--warning {
+  background: var(--warning);
+}
+
+.toast-message {
+  min-width: 0;
+}
+
+/* transitions.dev 的 Toast open/close：升起 + 淡入 + 模糊 → 清晰 + 缩放 */
+.toast[data-state="open"] {
+  animation: toast-in 220ms var(--ease-out-soft) both;
+}
+
+.toast[data-state="closed"] {
+  animation: toast-out 180ms var(--ease-out-soft) both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    filter: blur(4px);
+  }
+}
+
+/* ===== 关于区：滚动内容的最底部（图标 / 软件名 / 版本 / 版权 / GitHub 入口）
+   颜色全部来自 tokens.css；它排在 .settings-content 的 104px 底部留白之上，
+   所以不会被悬浮的 ✕ / ✓ 盖住。 ===== */
+
+.about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 48px;
+  padding-top: 46px;
+  border-top: 1px solid var(--input-inset-border);
+  text-align: center;
+}
+
+/* 白底图标在浅色主题下会和页面融在一起：一圈淡描边 + 轻投影把它托出来 */
+.about-icon {
+  display: block;
+  width: 64px;
+  height: 64px;
+  border-radius: 25px;
+  box-shadow: 0 0 15px 10px var(--float-border), var(--card-shadow);
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.about-name {
+  margin: 14px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 21px;
+  letter-spacing: 0.2px;
+  color: var(--text);
+}
+
+.about-version {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.about-copy {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+/* 「GitHub 仓库」胶囊：沿用 .pill-btn，加高到 32px 以容纳 小猫标志 + 文字 + 外链箭头 */
+.about-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 16px;
+  margin-top: 16px;
+  font-weight: 500;
+}
+
+.about-repo:hover {
+  color: var(--accent);
+}
+
+/* Octocat 的视觉重心偏上，往下挪半个像素与文字对齐 */
+.about-github-mark {
+  flex: none;
+  transform: translateY(0.5px);
+}
+
+.about-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* 文字链接（问题反馈 / 更新日志）：去掉按钮外观，只靠颜色和下划线表达可点 */
+.about-link {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.about-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.about-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.about-link-dot {
+  color: var(--text-muted);
+}
+
+/* 打开外链失败时的行内提示 */
+.about-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--danger);
+}
+
+/* ===== 设置窗口入场 / 退场动画 ===== */
+@keyframes settings-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes settings-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+    filter: blur(4px);
+  }
+}
+
+.settings-root.is-entering {
+  animation: settings-enter 240ms var(--ease-out-soft) both;
+}
+
+.settings-root.is-closing {
+  animation: settings-exit 180ms var(--ease-out-soft) both;
+}
+
+/* ===== 动效降级 ===== */
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-root {
+    animation: none !important;
+  }
+  .tabs-pill,
+  .tab,
+  .acc-panel,
+  .acc-panel-inner,
+  .acc-chevron,
+  .circle-btn,
+  .pill-btn,
+  .text-input,
+  .stack-card-btn,
+  .tag-chip,
+  .tag-chip-x {
+    transition: none;
+  }
+
+  .stack-banner {
+    transition: none !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  .toast {
+    animation: none !important;
+  }
+
+  .toast[data-state="closed"] {
+    opacity: 0;
+  }
+}

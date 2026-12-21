@@ -1,0 +1,2 @@
+# 第三方许可文本按上游发布包的原样保存，不做换行符转换
+third_party/pdfium/licenses/** -text

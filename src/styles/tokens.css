@@ -1,0 +1,298 @@
+/* ==========================================================================
+   主题令牌
+   ==========================================================================
+
+   改配色只需要动这个文件。球与所有分裂出去的子球共用同一个填充色
+   （liquid-gooey 的 `fill` 一次管整组）：
+
+     球 + 子球的主色         →  --ball-fill
+
+   一个陷阱，改之前务必知道：
+   liquid-gooey 的 `shadow` 属性**必须是字面量**，不能用 var()。
+   它的 parseShadow() 只按「数字 + 可选 px」认长度，认不出 var()，
+   整段会被当成颜色塞进 colorParts，最后退化成 rgba(0,0,0,.35) 的黑块。
+   更糟的是带 inset / spread 的阴影会走 feFlood 分支，按整组区域铺色 → 整窗白屏。
+   所以阴影在 `GooeyPresetMenu.tsx` 的 GOO_SHADOW 常量里硬编码。
+
+   goo 的 alpha 斜率会把半透明二值化，所以 fill 必须是**不透明实色**；
+   玻璃感靠单独画的一层 inset 高光（.ball-sheen），不是靠半透明。
+
+   重命名窗口（label = rename）用下面「重命名页」那一组令牌：页面、胶囊标签、
+   开关、悬浮底栏、关闭按钮的颜色和投影都在这里。rename.css 里不写颜色字面量，
+   想调重命名页的配色也只动这个文件。
+
+   设置窗口（label = settings）复用「重命名页」的文字 / 胶囊 / 悬浮表面 / 危险色令牌，
+   另外多一组「设置页」令牌（滑动标签、卡片堆叠、手风琴）；三个动效组件的时长、缓动、
+   位移是不随主题变的动效令牌，放在最上面的 :root 里。
+
+   设置页右下的保存 ✓ 单独使用一组「对勾按钮」令牌。
+   重命名页底栏的确认按钮（铅笔 + 金属圆环）另用一组「确认修改按钮」令牌，
+   两组互不影响。
+   ========================================================================== */
+
+:root {
+  /* —— 设置页：动效令牌 ——
+     三个组件（滑动标签 / 手风琴 / 卡片堆叠）移植自 transitions.dev，
+     下面是它们的官方默认值。 */
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --tabs-dur: 250ms;
+
+  --acc-expand: 250ms;
+  --acc-collapse: 250ms;
+  --acc-chevron: 250ms;
+
+  --stack-open: 350ms;
+  --stack-close: 250ms;
+  --stack-rise: 60px;
+  --stack-blur: 2px;
+  --stack-scale: 0.97;
+  --stack-peek: 12px;
+  --stack-spread-gap: 8px;
+  --stack-depth-scale: 0.06;
+  --stack-depth-fade: 0.4;
+  --stack-depth1-blur: 1px;
+  --stack-depth2-blur: 2px;
+
+  /* —— 设置页：彩色投影 ——*/
+  --chip-glow: rgba(32, 37, 52, 0.3);
+
+  /* —— 设置页：可拖动胶囊右侧的 ×（浅色深色同一个灰） —— */
+  --tag-x: #9a9a9a;
+
+  /* —— 滚动条（设置/重命名页共用）：默认透明，悬停时显现 —— */
+  --scrollbar-thumb: #c9ced8;
+  --scrollbar-thumb-hover: #aeb5c2;
+}
+
+:root,
+:root[data-theme="light"] {
+  /* 原生控件（输入框、滚动条）按主题渲染；App 会在 documentElement 上写 data-theme */
+  color-scheme: light;
+
+  /* —— 球 / 子球的表面 —— */
+  --ball-fill: #f1f4fa;
+  --ball-drop-text: #1C2B4A;
+
+  /* —— 子球上的文字与描边 —— */
+  --node-text: #1C2B4A;
+  --node-ring: rgba(255, 255, 255, 0.55);
+
+  /* —— 右键菜单 —— */
+  --menu-bg: rgba(255, 255, 255, 0.96);
+  --menu-text: #1c2434;
+  --menu-border: rgba(16, 24, 40, 0.1);
+  --menu-shadow: 0 12px 32px rgba(16, 24, 40, 0.18);
+  --menu-hover: rgba(43, 108, 246, 0.1);
+
+  /* —— 重命名页：文字与强调色 —— */
+  --page-bg: #ffffff;
+  --text: #1c2434;
+  --text-secondary: #3a3f47;
+  --text-muted: #94A3B8;
+  --accent: #3080f0;
+  --accent-soft: #e9f2fe;
+
+  /* —— 重命名页：胶囊标签 / 开关 —— */
+  --chip-bg: #ffffff;
+  --chip-border: #F9FAFC;
+  --chip-bg-hover: #e9eaee;
+  --switch-track-off: #d2d5db;
+  --switch-well: #f1f2f4;
+
+  /* —— 重命名页：悬浮表面（关闭按钮、底栏、开关滑块）
+     白色表面 + 大而软的投影，做出"浮在页面上"的质感 —— */
+  --float-bg: #ffffff;
+  --float-border: rgba(16, 24, 40, 0.06);
+  --float-shadow: 0 10px 24px rgba(16, 24, 40, 0.1), 0 2px 6px rgba(16, 24, 40, 0.05);
+  --float-shadow-hover: 0 14px 30px rgba(16, 24, 40, 0.14),
+    0 3px 8px rgba(16, 24, 40, 0.07);
+  --float-shadow-active: 0 4px 10px rgba(16, 24, 40, 0.1);
+
+  /* —— 重命名页：关闭按钮的 × —— */
+  --danger: #f0413f;
+  --danger-soft: #fdecec;
+
+  /* —— 弹窗遮罩（确认弹窗等） —— */
+  --overlay: rgba(15, 23, 42, 0.4);
+
+  /* —— 重命名页：结果页的成功色 —— */
+  --ok: #35ba00;
+  --ok-soft: #e8f7e2;
+
+  /* —— 重命名页：结果页的警告色（保持原名这类软失败） —— */
+  --warning: #f39e10;
+  --warning-soft: #fdf3e3;
+
+  /* 内凹输入框样式 */
+  --input-inset-bg: #F4F6F9;
+  --input-inset-bg-hover: #EFF2F6;
+  --input-inset-bg-focus: #FFFFFF;
+  --input-inset-border: #E5E9F0;
+  --input-inset-border-hover: #D8DFE9;
+  --input-inset-shadow1: rgba(15, 23, 42, 0.05);
+  --input-inset-shadow1-focus: rgba(15, 23, 42, 0.04);
+  --input-inset-shadow2: rgba(15, 23, 42, 0.04);
+  --input-inset-shadow2-focus: rgba(59, 130, 246, 0.14);
+
+  /* -- 悬浮按钮样式 -- */
+  --float-button-border: #F9FAFC;
+  --float-button-bg: #ffffff;
+  --float-button-color: #181c25;
+
+  /* —— 对勾按钮：设置页右下的保存 ✓ ——
+     默认值和旁边的圆形按钮一样（--float-button-*），
+     想让对勾单独上色只改这里：底色 / 描边 / 对勾的颜色，悬停态各有一个；
+     --check-glow 是按钮外圈那层彩色投影。
+     例：实心强调色底 + 白勾 → bg 填 var(--accent)、border 填 transparent、
+     color 填 var(--accent-contrast)，悬停的三项照着填略深 / 略亮的一档 */
+  --check-bg: #ffffff;
+  --check-border: #F9FAFC;
+  --check-color: #181c25;
+  --check-bg-hover: #ffffff;
+  --check-border-hover: #F9FAFC;
+  --check-color-hover: #2480ff;
+  --check-glow: rgba(23, 43, 99, 0.3);
+
+  /* —— 确认修改按钮：重命名页底栏的铅笔 + 金属圆环 ——
+     金属环本身的明暗由 metal-fx 按主题烘焙；这里只管环内的底面、铅笔颜色、
+     WebGL2 不可用时的普通圆形降级外观，以及按钮外圈那层投影。 */
+  --rename-confirm-face: #ffffff;
+  --rename-confirm-face-hover: #ffffff;
+  --rename-confirm-border: #F9FAFC;
+  --rename-confirm-border-hover: #F9FAFC;
+  --rename-confirm-icon: #181c25;
+  --rename-confirm-icon-hover: #2480ff;
+  --rename-confirm-glow: rgba(23, 43, 99, 0.3);
+
+  /* —— 设置页：滑动标签（轨道 / 药丸 / 图标） —— */
+  --tabs-bar-bg: #f1f1f1;
+  --tabs-pill-bg: #ffffff;
+  --tabs-text-muted: #6f7480;
+  --tabs-text-active: #1c2434;
+
+  /* —— 设置页：预设卡片堆叠（浅色舞台 + 白色卡片）与可拖动胶囊 —— */
+  --stage-bg: #f3f5f9;
+  --card-bg: #ffffff;
+  --card-shadow: 0 4px 42px rgba(16, 24, 40, 0.06), 0 2px 6px rgba(16, 24, 40, 0.05),
+    0 0 0 1px rgba(16, 24, 40, 0.06);
+
+  /* 按下态的圆形按钮（图钉）上的图标颜色：强调色底上用白 */
+  --accent-contrast: #ffffff;
+
+  /* —— 暗色主题filter阴影 —— */
+  --float-glow: rgba(23, 43, 99, 0.3);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* —— 球 / 子球的表面 —— */
+  --ball-fill: #f1f4fa;
+  --ball-drop-text: #f1f4fa;
+
+  /* —— 子球上的文字与描边 —— */
+  --node-text: #1C2B4A;
+  --node-ring: rgba(255, 255, 255, 0.35);
+
+  /* —— 右键菜单 —— */
+  --menu-bg: rgba(28, 32, 42, 0.97);
+  --menu-text: #e8ecf5;
+  --menu-border: rgba(255, 255, 255, 0.1);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --menu-hover: rgba(90, 140, 255, 0.18);
+
+  /* —— 重命名页：文字与强调色 —— */
+  --page-bg: #1c202a;
+  --text: #e8ecf5;
+  --text-secondary: #c3c8d4;
+  --text-muted: #767d8c;
+  --accent: #6aa4ff;
+  --accent-soft: rgba(74, 138, 255, 0.2);
+
+  /* —— 重命名页：胶囊标签 / 开关 —— */
+  --chip-bg: #2A303C;
+  --chip-bg-hover: #313746;
+  --chip-border: #373C47;
+  --switch-track-off: #454b58;
+  --switch-well: #2a303c;
+
+  /* —— 重命名页：悬浮表面 —— */
+  --float-bg: #2a303c;
+  --float-border: rgba(255, 255, 255, 0.08);
+  --float-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --float-shadow-hover: 0 14px 30px rgba(0, 0, 0, 0.55),
+    0 3px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --float-shadow-active: 0 4px 10px rgba(0, 0, 0, 0.4);
+
+  /* —— 重命名页：关闭按钮的 × —— */
+  --danger: #ff6b6e;
+  --danger-soft: #f6d9d9;
+
+  /* —— 弹窗遮罩（确认弹窗等） —— */
+  --overlay: rgba(0, 0, 0, 0.55);
+
+  /* —— 重命名页：结果页的成功色 —— */
+  --ok: #57c84a;
+  --ok-soft: rgba(87, 200, 74, 0.16);
+
+  /* —— 重命名页：结果页的警告色（保持原名这类软失败） —— */
+  --warning: #f5a623;
+  --warning-soft: rgba(243, 158, 16, 0.16);
+
+  /* 内凹输入框样式 */
+  --input-inset-bg: #2A303C;
+--input-inset-bg-hover: #303745;
+--input-inset-bg-focus: #333A49;
+--input-inset-border: #373C47;
+--input-inset-border-hover: #484F5E;
+--input-inset-shadow1: rgba(0, 0, 0, 0.32);
+--input-inset-shadow1-focus: rgba(0, 0, 0, 0.20);
+--input-inset-shadow2: rgba(0, 0, 0, 0.24);
+--input-inset-shadow2-focus: rgba(99, 113, 148, 0.22);
+
+  /* -- 悬浮按钮样式 -- */
+  --float-button-border: #373C47;
+  --float-button-bg: #2A303C;
+  --float-button-color: #fdfdfd;
+
+  /* —— 对勾按钮：设置页右下的保存 ✓ —— */
+  --check-bg: #2A303C;
+  --check-border: #373C47;
+  --check-color: #fdfdfd;
+  --check-bg-hover: #2A303C;
+  --check-border-hover: #373C47;
+  --check-color-hover: #2480ff;
+  --check-glow: rgba(28, 29, 34, 0.3);
+
+  /* —— 确认修改按钮：重命名页底栏的铅笔 + 金属圆环 ——
+     环内底面比页面底色略亮，让银色圆环的亮边有对比；悬停时底面微微抬起。 */
+  --rename-confirm-face: #20242e;
+  --rename-confirm-face-hover: #262b37;
+  --rename-confirm-border: #373C47;
+  --rename-confirm-border-hover: #373C47;
+  --rename-confirm-icon: #fdfdfd;
+  --rename-confirm-icon-hover: #6aa4ff;
+  --rename-confirm-glow: rgba(28, 29, 34, 0.3);
+
+  /* —— 设置页：滑动标签 —— */
+  --tabs-bar-bg: #272c38;
+  --tabs-pill-bg: #3a4152;
+  --tabs-text-muted: #9aa1b0;
+  --tabs-text-active: #e8ecf5;
+
+  /* —— 设置页：预设卡片堆叠与可拖动胶囊 —— */
+  --stage-bg: #242935;
+  --card-bg: #2f3543;
+  --card-shadow: 0 4px 42px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.3),
+    0 0 0 1px rgba(255, 255, 255, 0.06);
+  --accent-contrast: #ffffff;
+
+  /* —— 滚动条（设置/重命名页共用） —— */
+  --scrollbar-thumb: #4a5262;
+  --scrollbar-thumb-hover: #6a7488;
+
+  /* —— 暗色主题filter阴影 —— */
+  --float-glow: rgba(28, 29, 34, 0.3);
+}

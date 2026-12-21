@@ -1,0 +1,691 @@
+/* 重命名窗口（label = "rename"）。
+   窗口 640×480 = 4:3，decorations:false，所以关闭按钮要自己画。
+
+   结构：
+     .rename-root
+       ├─ .rename-close                         右上角悬浮的关闭按钮
+       ├─ .rename-scroll > .rename-content      可滚动的内容区；底部给悬浮底栏留出白区
+       └─ .rename-bar                           悬浮在最上层的底栏（上一个 / 文件名 / 下一个 / 确认）；
+                                                 结果页上整条隐藏（见 .rename-bar[inert]）
+
+   颜色、阴影全部来自 tokens.css（「重命名页」令牌；确认按钮另用「确认修改按钮」令牌），
+   这里不写字面量。 */
+
+.rename-root {
+  position: fixed;
+  inset: 0;
+  background: var(--page-bg);
+  color: var(--text);
+  overflow: hidden;
+  /* 与 .rename-content 同值：Toast 的定位容器挂在 .rename-root 下，
+     拿不到内容区的变量时左右定位会失效（错位到窗口左下角的根因） */
+  --content-pad-x: 25px;
+}
+
+/* 内容区：内容变长时可以滚动。padding-bottom 是给悬浮底栏留的白区
+   （底栏高 42 + 距底 24 + 上方余量），保证最后一行内容不会被底栏长期压住。 */
+.rename-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  /* 悬停显现的细滚动条：默认透明，不抢内容 */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.rename-scroll:hover {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.rename-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.rename-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rename-scroll::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 999px;
+}
+
+.rename-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+.rename-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+.rename-content {
+  /* 顶部和左右的内边距：标题栏拖动区要用负外边距把它们一并划进来（见 .rename-head），
+     所以抽成变量，改数值仍然只改这里 */
+  --content-pad-top: 23px;
+  --content-pad-x: 25px;
+  padding: var(--content-pad-top) var(--content-pad-x) 96px;
+}
+
+/* ===== 标题行（兼窗口的标题栏） ===== */
+
+/* 窗口没有系统标题栏（decorations:false）。这一行带 data-tauri-drag-region="deep"，
+   按住即可拖动窗口（权限见 src-tauri/capabilities/rename.json）。
+   负外边距把标题上方的留白和左右留白都划进命中区，再用同样的内边距抵消，
+   所以命中区是「窗口顶边到这一行下沿」通栏的一整条，而文字位置不变。 */
+.rename-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  /* 给右上角的关闭按钮让位：关闭按钮浮在拖动区之上（z-index 30），点击不受影响 */
+  padding: var(--content-pad-top) calc(var(--content-pad-x) + 40px) 0 var(--content-pad-x);
+  margin: calc(-1 * var(--content-pad-top)) calc(-1 * var(--content-pad-x)) 21px;
+}
+
+.rename-title {
+  flex: none;
+  /* 图标 + 文字横排。文字仍是这一项的基线来源：外层靠基线对齐右侧的源文件名 */
+  display: flex;
+  align-items: baseline;
+  column-gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--text);
+}
+
+/* 标题左侧的图标：相对标题行居中，不参与基线对齐，也不撑高标题行 */
+.rename-title-icon {
+  flex: none;
+  align-self: center;
+}
+
+/* 当前文件的源文件名：灰色长串，超长省略，悬停看全名（title 里是完整路径）。
+   它在标题栏拖动区里：按下去是拖窗口而不是选中文字，所以不开文字选择。 */
+.rename-source {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-muted);
+}
+
+/* ===== 分区（识别内容 / 关键词） ===== */
+
+.rename-section {
+  margin: 0;
+}
+
+.rename-section + .rename-section {
+  margin-top: 33px;
+}
+
+.rename-label {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.rename-hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 26px;
+  color: var(--text-muted);
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+/* ===== 胶囊标签 ===== */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  /* 字段值可能很长（标题、公司名）：超出就省略，全文放在 title 里 */
+  max-width: min(100%, 280px);
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid var(--chip-border);
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  filter: drop-shadow(rgba(32, 37, 52, 0.3) 0px 6px 16px);
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+.chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip:hover {
+  background: var(--chip-bg-hover);
+}
+
+.chip:active {
+  transform: scale(0.97);
+}
+
+/* 选中：浅色底 + 强调色描边和文字 */
+.chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip[aria-pressed="true"]:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ===== 关键词行 + 开关 ===== */
+
+/* 三列网格：左右两列等宽，让中间的开关组相对整个窗口居中 */
+.rename-kw-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.rename-kw-row .rename-label {
+  margin: 0;
+}
+
+.rename-switches {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--switch-track-off);
+  transition: background-color 160ms ease;
+}
+
+/* 轨道外面的浅色"底座"：悬停 / 键盘聚焦时出现
+   （设计稿里关着的那个开关外面就带着这一圈）。z-index: -1 让它垫在轨道下面。 */
+.switch-track::before {
+  content: "";
+  position: absolute;
+  inset: -5px -8px;
+  z-index: -1;
+  border-radius: 6px;
+  background: var(--switch-well);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.switch:hover .switch-track::before,
+.switch:focus-visible .switch-track::before {
+  opacity: 1;
+}
+
+.switch[aria-checked="true"] .switch-track {
+  background: var(--accent);
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--float-bg);
+  box-shadow: 0 0 0 1px var(--float-border);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.switch[aria-checked="true"] .switch-thumb {
+  transform: translateX(10px);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* ===== 悬浮底栏 ===== */
+
+/* 底栏本体不拦截点击：只有控件本身接收，空隙处的点击落到下面的内容上 */
+.rename-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  padding: 0 16px;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.rename-bar > * {
+  pointer-events: auto;
+}
+
+/* 结果页：整条底栏藏起来（文件都已改名，没有可切换的文件、可改的名字，关闭走右上角的 ×）。
+   藏而不是卸载 —— 确认按钮是 DistortionWave 波浪的起点（RenamePanel 的 confirmRef），
+   卸载了波浪就改从默认位置掀起。隐藏状态直接挂在 inert 属性上：它一个属性就断掉了
+   点击和键盘聚焦，这里再把点击让穿过去、不透明度降到 0；
+   版面还在，波浪照样从确认按钮的位置起来 */
+.rename-bar[inert],
+.rename-bar[inert] > * {
+  pointer-events: none;
+}
+
+.rename-bar[inert] {
+  opacity: 0;
+}
+
+/* 输入框 + 校验气泡的容器：气泡（.bubble-toast）吸在它的上沿居中 */
+.rename-name-wrap {
+  position: relative;
+  flex: 0 1 560px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.rename-name-wrap .rename-name {
+  flex: none;
+  width: 100%;
+}
+
+
+.rename-nav {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--float-button-border);
+  border-radius: 999px;
+  background: var(--float-button-bg);
+  color: var(--float-button-color);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 160ms ease, transform 160ms ease, opacity 160ms ease;
+  filter: drop-shadow(rgba(23, 43, 99, 0.3) 0px 6px 16px);
+}
+
+.rename-nav:hover:not(:disabled) {
+  box-shadow: var(--float-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.rename-nav:active:not(:disabled) {
+  box-shadow: var(--float-shadow-active);
+  transform: translateY(0);
+}
+
+.rename-nav:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* 到头了：变淡、不抬升 */
+.rename-nav:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* ===== 确认修改按钮：Lucide 铅笔 + metal-fx 圆形金属环 ===== */
+
+/* 子按钮本身保留一颗完整普通圆形按钮的样式，作为 WebGL2 不可用时的降级外观
+   （.metal-fx-fallback 不套 MetalFx，不会清掉这里的边框 / 背景 / 投影）。
+   WebGL2 可用时它被包进 .metal-fx-root，metal-fx 会清掉这些外观，由外层接管。 */
+.rename-bar .rename-confirm {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--rename-confirm-border);
+  border-radius: 999px;
+  background: var(--rename-confirm-face);
+  color: var(--rename-confirm-icon);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 160ms ease, transform 160ms ease, opacity 160ms ease,
+    background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.rename-bar .rename-confirm:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* —— 降级：没有 WebGL2 时退回普通悬浮圆形按钮，交互和翻页按钮一致 —— */
+.rename-bar .rename-confirm-metal.metal-fx-fallback {
+  flex: none;
+  border-radius: 999px;
+}
+
+.rename-bar .metal-fx-fallback .rename-confirm:hover:not(:disabled) {
+  border-color: var(--rename-confirm-border-hover);
+  background: var(--rename-confirm-face-hover);
+  color: var(--rename-confirm-icon-hover);
+  box-shadow: var(--float-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.rename-bar .metal-fx-fallback .rename-confirm:active:not(:disabled) {
+  box-shadow: var(--float-shadow-active);
+  transform: translateY(0) scale(0.96);
+}
+
+.rename-bar .metal-fx-fallback .rename-confirm:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  cursor: default;
+}
+
+/* —— 金属环本体：40×40 与输入框、翻页按钮对齐，圆环沿边缘绘制不占布局 —— */
+.rename-bar .rename-confirm-metal.metal-fx-root {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--rename-confirm-face);
+  color: var(--rename-confirm-icon);
+  filter: drop-shadow(var(--rename-confirm-glow) 0px 6px 16px);
+  /* metal-fx 在元素上内联了 transition，这里要盖过它才能让悬停 / 按下的位移有过渡；
+     只列自己的属性，不碰库用的 opacity / visibility。 */
+  transition: transform 160ms ease, filter 160ms ease,
+    background-color 160ms ease, color 160ms ease !important;
+}
+
+/* 图标颜色跟随外层：悬停时外层变色，环和铅笔一起响应 */
+.rename-bar .metal-fx-root .rename-confirm {
+  color: inherit;
+  transition: color 160ms ease;
+}
+
+.rename-bar .rename-confirm-metal.metal-fx-root:hover:not(.is-disabled) {
+  background: var(--rename-confirm-face-hover);
+  color: var(--rename-confirm-icon);
+  filter: drop-shadow(var(--rename-confirm-glow) 0px 10px 20px);
+  transform: translateY(-1px);
+}
+
+.rename-bar .rename-confirm-metal.metal-fx-root:active:not(.is-disabled) {
+  filter: drop-shadow(var(--rename-confirm-glow) 0px 3px 10px);
+  transform: translateY(0) scale(0.96);
+}
+
+/* MetalFx 会清掉子按钮的 outline，键盘焦点环改画在外层包裹上 */
+.rename-bar .rename-confirm-metal.metal-fx-root:has(.rename-confirm:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* 空名 / 非法字符：金属环压暗并定住（shader 由组件的 paused 停掉） */
+.rename-bar .rename-confirm-metal.metal-fx-root.is-disabled {
+  opacity: 0.4 !important;
+  filter: none;
+}
+
+.rename-bar .rename-confirm-metal.is-disabled .rename-confirm {
+  cursor: default;
+}
+
+.rename-name {
+  flex: 0 1 560px;
+  min-width: 0;
+  height: 42px;
+  padding: 0 18px;
+  border: 1px solid var(--float-button-border);
+  border-radius: 999px;
+  background: var(--float-button-bg);
+  color: var(--float-button-color);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1;
+  text-align: center;
+  box-shadow: var(--float-shadow);
+  /* 聚焦反馈改用 box-shadow 画外圈 */
+  outline: none;
+  /* 窗口整体禁选，但输入框必须能选能改 */
+  -webkit-user-select: text;
+  user-select: text;
+  transition: box-shadow 160ms ease;
+}
+
+.rename-name::placeholder {
+  color: var(--text-muted);
+}
+
+.rename-name:focus {
+  box-shadow: var(--float-shadow-hover), 0 0 0 3px var(--accent-soft);
+}
+
+/* ===== 关闭按钮 ===== */
+
+/* 白色悬浮圆 + 柔和投影（质感参照设计稿图 2）；× 保持红色 */
+.rename-close {
+  position: absolute;
+  top: 15px;
+  right: 17px;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--float-border);
+  border-radius: 999px;
+  background: var(--float-bg);
+  color: var(--danger);
+  box-shadow: var(--float-shadow);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow 160ms ease, background-color 160ms ease,
+    transform 160ms ease;
+}
+
+.rename-close:hover {
+  background: var(--danger-soft);
+  box-shadow: var(--float-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.rename-close:active {
+  box-shadow: var(--float-shadow-active);
+  transform: translateY(0);
+}
+
+.rename-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* ===== 结果页（DistortionWave 掀开后的第二视图） ===== */
+
+/* wave 根元素：铺满窗口。两个视图都要求不透明背景（库的要求），底色用页面色。
+   覆盖层（底栏）和右上角关闭按钮在 wave 之上保持可点。 */
+.rename-wave {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--page-bg);
+}
+
+.rename-result {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 44px 40px 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  background: var(--page-bg);
+  color: var(--text);
+}
+
+.rename-result-icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  margin-bottom: 8px;
+  background: var(--ok);
+  color: var(--accent-contrast, #ffffff);
+}
+
+.rename-result-icon[data-ok="false"] {
+  background: var(--danger);
+}
+
+.rename-result-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+}
+
+.rename-result-list {
+  list-style: none;
+  margin: 14px 0 0;
+  padding: 0;
+  width: min(100%, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rename-result-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 14px;
+  border: 1px solid var(--chip-border);
+  border-radius: 10px;
+  background: var(--chip-bg);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.rename-result-row[data-failed="true"] {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+/* 软失败（保持原名这类，如「未定义新文件名」）：橘色描边，不铺红底 */
+.rename-result-row[data-severity="warning"] {
+  border-color: var(--warning);
+  background: var(--warning-soft);
+}
+
+.rename-result-file {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.rename-result-arrow {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.rename-result-new {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.rename-result-error {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.rename-result-row[data-severity="warning"] .rename-result-error {
+  color: var(--warning);
+}
+
+.rename-result-note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* ===== 动效降级 ===== */
+
+@media (prefers-reduced-motion: reduce) {
+  .chip,
+  .switch-track,
+  .switch-track::before,
+  .switch-thumb,
+  .rename-nav,
+  .rename-bar,
+  .rename-name,
+  .rename-close {
+    transition: none;
+  }
+}

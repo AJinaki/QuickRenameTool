@@ -1,0 +1,127 @@
+/* 确认弹窗（通用组件 ConfirmDialog，见 components/ui/ConfirmDialog.tsx）。
+   标题 = 操作类型，中间内容，左取消 / 右确认。
+   normal：取消淡色、确认蓝色；danger：取消蓝色、确认红色。
+   颜色全部来自 tokens.css，这里不写字面量。 */
+
+.dialog-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+  animation: dialog-overlay-in 160ms var(--ease-out-soft) both;
+}
+
+.dialog {
+  width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 16px;
+  border: 1px solid var(--float-border);
+  border-radius: 14px;
+  background: var(--float-bg);
+  color: var(--text);
+  box-shadow: var(--float-shadow);
+  animation: dialog-in 180ms var(--ease-out-soft) both;
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.dialog-content {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.dialog-btn {
+  height: 34px;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.dialog-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 普通：取消淡色（内凹表面 + 次要文字） */
+.dialog-btn--cancel-normal {
+  background: var(--input-inset-bg);
+  border-color: var(--input-inset-border);
+  color: var(--text-secondary);
+}
+
+/* 危险：取消蓝色（软底描边不用，软底 + 蓝字） */
+.dialog-btn--cancel-danger {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 普通：确认蓝色 */
+.dialog-btn--confirm-normal {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* 危险：确认红色 */
+.dialog-btn--confirm-danger {
+  background: var(--danger);
+  color: var(--accent-contrast);
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+@keyframes dialog-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog,
+  .dialog-overlay {
+    animation: none;
+  }
+
+  .dialog-btn {
+    transition: none;
+  }
+}
