@@ -6,14 +6,14 @@
 
 基于 Tauri 2 + React 19 + Rust 构建，**仅支持 Windows 10 / 11**。
 主要界面：
-<img src="/docs/images/悬浮球.png" width="250">
-<img src="/docs/images/右键菜单.png" width="250">
-<img src="/docs/images/重命名页面.png" width="600">
-<img src="/docs/images/设置页面.png" width="400">
+<img src="/docs/images/悬浮球.png" width="250"><br>
+<img src="/docs/images/右键菜单.png" width="250"><br>
+<img src="/docs/images/重命名页面.png" width="600"><br>
+<img src="/docs/images/设置页面.png" width="400"><br>
 
 动画预览：
-<img src="/docs/images/2026-12-21 12 16 33.gif" width="300">
-<img src="/docs/images/2026-12-21 11 36 34.gif" width="400">
+<img src="/docs/images/2026-12-21 12 16 33.gif" width="300"><br>
+<img src="/docs/images/2026-12-21 11 36 34.gif" width="400"><br>
 
 <!-- TODO: 在这里放截图或 GIF，例如： ![截图](docs/images/screenshot.png) -->
 
