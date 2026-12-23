@@ -97,6 +97,11 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("储存条件", &["存储条件", "贮藏条件"]),
 ];
 
+/// 结构化接口的占位字段名（不是文档里的真实业务字段）。
+/// 腾讯云偶发把结构化抽取结果返回成 `key=制造日期`、`value=不存在`，
+/// 这类字段既不能展示，也不能当作有效结果写入缓存。
+const STRUCTURAL_PLACEHOLDER_NAMES: &[&str] = &["key", "value"];
+
 /// 这些短词太泛，不能参与“包含匹配”，只接受精确匹配或别名匹配。
 /// 否则预设 `日期` 会吞掉 `生产日期`，预设 `名称` 会吞掉所有 `xx名称`。
 const WEAK_CONTAINS: &[&str] = &[
@@ -244,13 +249,50 @@ fn score_field(preset: &str, raw_norm: &str) -> Option<i32> {
     best
 }
 
+/// 判断字段名是不是结构化接口的占位名（如 `key`、`value`，忽略大小写/空白/标点）。
+pub(crate) fn is_structural_placeholder_name(name: &str) -> bool {
+    let normalized = normalize_field_name(name);
+    !normalized.is_empty() && STRUCTURAL_PLACEHOLDER_NAMES.contains(&normalized.as_str())
+}
+
+/// 判断一次识别返回的字段是否退化成只有结构占位字段的异常结果。
+///
+/// 例：`[{key: "制造日期"}, {value: "不存在"}]` 属于异常；
+/// 空结果、正常字段，以及“正常字段 + 少量占位字段”都不算异常。
+pub(crate) fn is_degenerate_field_result(fields: &[OcrField]) -> bool {
+    let mut saw_structural = false;
+    let mut saw_valid_other = false;
+    for field in fields {
+        if is_structural_placeholder_name(&field.name) {
+            saw_structural = true;
+            continue;
+        }
+        if !field.name.trim().is_empty() && !is_placeholder_value(&field.value) {
+            saw_valid_other = true;
+        }
+    }
+    saw_structural && !saw_valid_other
+}
+
+/// 去掉结构化占位字段，保留其他原始字段（写缓存前清洗用）。
+pub(crate) fn strip_structural_placeholder_fields(fields: &[OcrField]) -> Vec<OcrField> {
+    fields
+        .iter()
+        .filter(|field| !is_structural_placeholder_name(&field.name))
+        .cloned()
+        .collect()
+}
+
 fn clean_fields(fields: &[OcrField]) -> Vec<OcrField> {
     fields
         .iter()
         .filter_map(|field| {
             let name = field.name.trim();
             let value = field.value.trim();
-            if name.is_empty() || is_placeholder_value(value) {
+            if name.is_empty()
+                || is_placeholder_value(value)
+                || is_structural_placeholder_name(name)
+            {
                 return None;
             }
             Some(OcrField {
@@ -738,5 +780,91 @@ mod tests {
         assert!(hints.contains("产品名称（文档中也可能是：商品名称"));
         assert!(hints.contains("自定义字段"));
         assert_eq!(prompt_field_hints(&[]), "（本次没有指定预设字段）");
+    }
+
+    #[test]
+    fn structural_placeholder_fields_are_filtered() {
+        for name in ["key", "Key", " value ", "KEY"] {
+            assert!(
+                is_structural_placeholder_name(name),
+                "{name:?} 应视为占位字段名"
+            );
+        }
+        for name in ["单据号", "总价", "value日期", "keynote"] {
+            assert!(
+                !is_structural_placeholder_name(name),
+                "{name:?} 不应视为占位字段名"
+            );
+        }
+
+        let out = match_fields(
+            &names(&["标题", "生产日期"]),
+            &[
+                field("key", "制造日期"),
+                field("value", "不存在"),
+                field("标题", "成品检验报告"),
+                field("单据号", "XS26122010001"),
+                field("生产日期", "20260920"),
+            ],
+        );
+        let pairs: Vec<(&str, &str)> = out
+            .iter()
+            .map(|f| (f.name.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("标题", "成品检验报告"),
+                ("生产日期", "20260920"),
+                ("单据号", "XS26122010001"),
+            ]
+        );
+
+        let sorted = sort_fields_for_display(
+            &names(&["标题"]),
+            &[
+                field("value", "制造日期"),
+                field("标题", "成品检验报告"),
+                field("总价", "3060.00"),
+            ],
+        );
+        let pairs: Vec<(&str, &str)> = sorted
+            .iter()
+            .map(|f| (f.name.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![("标题", "成品检验报告"), ("总价", "3060.00")]);
+    }
+
+    #[test]
+    fn degenerate_structural_field_results_are_detected() {
+        assert!(is_degenerate_field_result(&[
+            field("key", "制造日期"),
+            field("value", "不存在"),
+        ]));
+        assert!(is_degenerate_field_result(&[field("key", "不存在")]));
+        assert!(is_degenerate_field_result(&[field("Value", "制造日期")]));
+        assert!(!is_degenerate_field_result(&[]));
+        assert!(!is_degenerate_field_result(&[field("标题", "成品检验报告")]));
+        assert!(!is_degenerate_field_result(&[
+            field("key", "制造日期"),
+            field("标题", "成品检验报告"),
+        ]));
+        assert!(!is_degenerate_field_result(&[field("合同编号", "不存在")]));
+    }
+
+    #[test]
+    fn stripping_structural_placeholders_keeps_real_extras() {
+        let raw = vec![
+            field("key", "制造日期"),
+            field("标题", "成品检验报告"),
+            field("总价", "3060.00"),
+            field("value", "不存在"),
+        ];
+        let stripped = strip_structural_placeholder_fields(&raw);
+        let pairs: Vec<(&str, &str)> = stripped
+            .iter()
+            .map(|f| (f.name.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(pairs, vec![("标题", "成品检验报告"), ("总价", "3060.00")]);
     }
 }

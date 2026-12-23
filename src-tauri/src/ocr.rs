@@ -239,11 +239,23 @@ fn same_item_names(a: &[String], b: &[String]) -> bool {
     na.len() == nb.len() && na.iter().zip(nb.iter()).all(|(x, y)| x.eq_ignore_ascii_case(y))
 }
 
+/// 引擎只返回结构占位字段时的统一提示（不展示异常字段、不写缓存）。
+const DEGENERATE_FIELDS_ERROR: &str = "识别结果字段异常（仅包含结构占位字段），请重试";
+
+/// 判断缓存条目是否仍可复用：结构占位退化结果视为无效缓存，触发重新识别。
+fn cache_entry_is_usable(entry: &CacheEntry) -> bool {
+    if !entry.raw_fields.is_empty() {
+        !crate::fields::is_degenerate_field_result(&entry.raw_fields)
+    } else {
+        !crate::fields::is_degenerate_field_result(&entry.fields)
+    }
+}
+
 fn try_get_cache(app: &tauri::AppHandle, key: &str) -> Option<CacheEntry> {
     let path = cache_path(app, key)?;
     let bytes = std::fs::read(path).ok()?;
     let entry: CacheEntry = serde_json::from_slice(&bytes).ok()?;
-    if entry.schema_version != CACHE_SCHEMA {
+    if entry.schema_version != CACHE_SCHEMA || !cache_entry_is_usable(&entry) {
         return None;
     }
     Some(entry)
@@ -333,7 +345,7 @@ fn other_presets_for(
         let Ok(found) = serde_json::from_slice::<CacheEntry>(&bytes) else {
             continue;
         };
-        if found.schema_version != CACHE_SCHEMA {
+        if found.schema_version != CACHE_SCHEMA || !cache_entry_is_usable(&found) {
             continue;
         }
         let found_name = found.preset_name.trim();
@@ -600,12 +612,20 @@ async fn recognize_with_llm(
     match crate::llm::recognize(app, file_path, media, item_names).await {
         Ok((raw_fields, raw)) => {
             let fields = crate::fields::match_fields(item_names, &raw_fields);
+            let degenerate = crate::fields::is_degenerate_field_result(&raw_fields);
             timing_log(&format!(
-                "file={} stage=fields engine=llm raw={} matched={}",
+                "file={} stage=fields engine=llm raw={} matched={}{}",
                 file_label(file_path),
                 raw_fields.len(),
-                fields.len()
+                fields.len(),
+                if degenerate { " degenerate=true" } else { "" }
             ));
+            if degenerate {
+                return err_result(
+                    file_path,
+                    combine_errors(tencent_error, DEGENERATE_FIELDS_ERROR),
+                );
+            }
             if use_cache {
                 save_cache(
                     app,
@@ -616,7 +636,9 @@ async fn recognize_with_llm(
                         preset_name: preset_name.to_string(),
                         item_names: item_names.to_vec(),
                         fields: fields.clone(),
-                        raw_fields,
+                        raw_fields: crate::fields::strip_structural_placeholder_fields(
+                            &raw_fields,
+                        ),
                         raw_text: raw.clone(),
                         engine: Some("llm".to_string()),
                     },
@@ -785,11 +807,14 @@ pub async fn recognize_one(
                                 collect(g, &mut raw_fields);
                             }
                         }
+                        let degenerate =
+                            crate::fields::is_degenerate_field_result(&raw_fields);
                         let fields = crate::fields::match_fields(item_names, &raw_fields);
                         timing_log(&format!(
-                            "file={label} stage=fields engine=tencent raw={} matched={}",
+                            "file={label} stage=fields engine=tencent raw={} matched={}{}",
                             raw_fields.len(),
-                            fields.len()
+                            fields.len(),
+                            if degenerate { " degenerate=true" } else { "" }
                         ));
                         let raw = inner
                             .word_list
@@ -801,24 +826,43 @@ pub async fn recognize_one(
                             })
                             .unwrap_or_default();
 
-                        if use_cache {
-                            save_cache(
-                                app,
-                                &ckey,
-                                &CacheEntry {
-                                    schema_version: CACHE_SCHEMA,
-                                    saved_utc: chrono::Utc::now().to_rfc3339(),
-                                    preset_name: preset_name.to_string(),
-                                    item_names: item_names.to_vec(),
-                                    fields: fields.clone(),
-                                    raw_fields,
-                                    raw_text: raw.clone(),
-                                    engine: Some("tencent".to_string()),
-                                },
+                        if degenerate {
+                            // 腾讯云偶发只返回结构化占位字段（如 key / value）：
+                            // 不展示、不写缓存，当作本次腾讯云失败，继续走现有大模型降级。
+                            timing_log(&format!(
+                                "file={label} stage=tencent result=invalid input={input_kind} raw={}",
+                                raw_fields.len()
+                            ));
+                            tencent_error = Some(DEGENERATE_FIELDS_ERROR.to_string());
+                        } else {
+                            if use_cache {
+                                save_cache(
+                                    app,
+                                    &ckey,
+                                    &CacheEntry {
+                                        schema_version: CACHE_SCHEMA,
+                                        saved_utc: chrono::Utc::now().to_rfc3339(),
+                                        preset_name: preset_name.to_string(),
+                                        item_names: item_names.to_vec(),
+                                        fields: fields.clone(),
+                                        raw_fields:
+                                            crate::fields::strip_structural_placeholder_fields(
+                                                &raw_fields,
+                                            ),
+                                        raw_text: raw.clone(),
+                                        engine: Some("tencent".to_string()),
+                                    },
+                                );
+                            }
+
+                            return tencent_ok(
+                                path,
+                                fields,
+                                raw,
+                                false,
+                                Some("tencent".to_string()),
                             );
                         }
-
-                        return tencent_ok(path, fields, raw, false, Some("tencent".to_string()));
                     }
                     Err(te) => {
                         let shown = te.display();
@@ -950,4 +994,55 @@ pub fn cache_clear(app: &tauri::AppHandle) -> u32 {
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(name: &str, value: &str) -> OcrField {
+        OcrField {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
+    }
+
+    fn cache_entry(fields: Vec<OcrField>, raw_fields: Vec<OcrField>) -> CacheEntry {
+        CacheEntry {
+            schema_version: CACHE_SCHEMA,
+            saved_utc: String::new(),
+            preset_name: "医疗器械".to_string(),
+            item_names: vec!["标题".to_string(), "生产日期".to_string()],
+            fields,
+            raw_fields,
+            raw_text: String::new(),
+            engine: Some("tencent".to_string()),
+        }
+    }
+
+    #[test]
+    fn degenerate_cache_entries_are_rejected() {
+        let anomaly = cache_entry(
+            vec![field("key", "制造日期")],
+            vec![field("key", "制造日期"), field("value", "不存在")],
+        );
+        assert!(!cache_entry_is_usable(&anomaly));
+
+        // RawFields 为空的旧缓存也要按 Fields 兜底校验
+        let legacy_anomaly = cache_entry(vec![field("key", "制造日期")], vec![]);
+        assert!(!cache_entry_is_usable(&legacy_anomaly));
+
+        let normal = cache_entry(
+            vec![field("标题", "成品检验报告"), field("单据号", "XS1")],
+            vec![
+                field("key", "制造日期"),
+                field("标题", "成品检验报告"),
+                field("单据号", "XS1"),
+            ],
+        );
+        assert!(cache_entry_is_usable(&normal));
+
+        let empty = cache_entry(vec![], vec![]);
+        assert!(cache_entry_is_usable(&empty));
+    }
 }
