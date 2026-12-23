@@ -1,5 +1,7 @@
 //! OCR 相关 command：批量识别、缓存命中探测、测试连接、缓存管理。
 
+use std::time::Instant;
+
 use serde::Serialize;
 use tauri::AppHandle;
 
@@ -12,6 +14,7 @@ pub async fn ocr_recognize_batch(
     item_names: Vec<String>,
     preset_name: String,
 ) -> Result<ocr::OcrBatchResult, String> {
+    let batch_start = Instant::now();
     // 并发识别（并发数 / QPS 由 ocr.rs 的限流闸门统一控制），
     // handle 按拖入顺序收集，结果顺序与请求一致
     let mut handles = Vec::with_capacity(paths.len());
@@ -52,6 +55,13 @@ pub async fn ocr_recognize_batch(
         warnings.push(format!("{llm_used} 个文件由大模型识别"));
     }
 
+    ocr::timing_log(&format!(
+        "batch stage=done files={} cache_hits={cache_hits} llm_used={llm_used} warnings={} total={}ms",
+        files.len(),
+        warnings.len(),
+        batch_start.elapsed().as_millis()
+    ));
+
     Ok(ocr::OcrBatchResult {
         files,
         warnings,
@@ -80,6 +90,7 @@ pub async fn ocr_cache_hits(
     item_names: Vec<String>,
 ) -> OcrCacheProbe {
     let total = paths.len() as u32;
+    let probe_start = Instant::now();
     let probe = tauri::async_runtime::spawn_blocking(move || {
         ocr::cache_hits_for(&app, &paths, &preset_name, &item_names)
     })
@@ -88,6 +99,11 @@ pub async fn ocr_cache_hits(
     let (hits, other_presets) = probe
         .map(|r| (r.hits, r.other_presets))
         .unwrap_or((0, Vec::new()));
+    ocr::timing_log(&format!(
+        "batch stage=cache_probe files={total} hits={hits} other_presets={} duration={}ms",
+        other_presets.len(),
+        probe_start.elapsed().as_millis()
+    ));
     OcrCacheProbe {
         hits,
         total,

@@ -28,33 +28,44 @@
   position: absolute;
   inset: 0;
   overflow-y: auto;
-  /* 悬停显现的细滚动条：默认透明，不抢内容 */
+}
+
+/* 悬停显现的细滚动条（做法同设置页 .settings-scroll）：默认透明，不抢内容。
+   结果页的 .rename-result 是另一个滚动容器（见下方「结果页」），同样套用这一套。 */
+.rename-scroll,
+.rename-result {
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
 }
 
-.rename-scroll:hover {
+.rename-scroll:hover,
+.rename-result:hover {
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-.rename-scroll::-webkit-scrollbar {
+.rename-scroll::-webkit-scrollbar,
+.rename-result::-webkit-scrollbar {
   width: 6px;
 }
 
-.rename-scroll::-webkit-scrollbar-track {
+.rename-scroll::-webkit-scrollbar-track,
+.rename-result::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.rename-scroll::-webkit-scrollbar-thumb {
+.rename-scroll::-webkit-scrollbar-thumb,
+.rename-result::-webkit-scrollbar-thumb {
   background-color: transparent;
   border-radius: 999px;
 }
 
-.rename-scroll:hover::-webkit-scrollbar-thumb {
+.rename-scroll:hover::-webkit-scrollbar-thumb,
+.rename-result:hover::-webkit-scrollbar-thumb {
   background-color: var(--scrollbar-thumb);
 }
 
-.rename-scroll::-webkit-scrollbar-thumb:hover {
+.rename-scroll::-webkit-scrollbar-thumb:hover,
+.rename-result::-webkit-scrollbar-thumb:hover {
   background-color: var(--scrollbar-thumb-hover);
 }
 
@@ -565,6 +576,7 @@
   background: var(--page-bg);
 }
 
+/* 结果页的滚动容器：滚动条样式与编辑页共用（见文件上方的悬停显现规则） */
 .rename-result {
   position: absolute;
   inset: 0;

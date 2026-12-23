@@ -3,6 +3,7 @@
 //! 腾讯云密钥从环境变量 `SECRET_ID` / `SECRET_KEY` 读取；调用签名走 TC3-HMAC-SHA256。
 
 use std::collections::VecDeque;
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -13,6 +14,57 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager; // app.path() 需要（cache_dir）
 use tokio::sync::{Semaphore, SemaphorePermit};
+
+// ===== 耗时诊断（临时定位 OCR 瓶颈用）=====
+
+/// 文件名（日志里跨文件对齐用；取不到就用完整路径）
+pub(crate) fn file_label(file_path: &str) -> String {
+    std::path::Path::new(file_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_path.to_string())
+}
+
+/// 写一行 OCR 分阶段耗时：同时进 stderr 与临时目录日志文件
+/// （release 版没有控制台时，仍可从 `%TEMP%\quickrename-ocr-timing.log` 读取）。
+pub(crate) fn timing_log(line: &str) {
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    let line = format!("[ocr_timing] {stamp} {line}");
+    eprintln!("{line}");
+    let path = std::env::temp_dir().join("quickrename-ocr-timing.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// 单文件识别的总耗时守卫：任何提前返回都会在 Drop 时落一条 total 日志
+struct TotalTimer {
+    label: String,
+    start: Instant,
+}
+
+impl TotalTimer {
+    fn new(label: String) -> Self {
+        Self {
+            label,
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Drop for TotalTimer {
+    fn drop(&mut self) {
+        timing_log(&format!(
+            "file={} stage=total duration={}ms",
+            self.label,
+            self.start.elapsed().as_millis()
+        ));
+    }
+}
 
 // ===== 数据结构 =====
 
@@ -576,20 +628,45 @@ pub async fn recognize_one(
     preset_name: &str,
     use_cache: bool,
 ) -> OcrFileResult {
+    let label = file_label(file_path);
+    let _total = TotalTimer::new(label.clone());
+
     let path = file_path.to_string();
+    let t_read = Instant::now();
     let bytes = match std::fs::read(file_path) {
         Ok(b) => b,
-        Err(e) => return err_result(file_path, format!("读取文件失败：{e}")),
+        Err(e) => {
+            timing_log(&format!(
+                "file={label} stage=read result=err duration={}ms err={e}",
+                t_read.elapsed().as_millis()
+            ));
+            return err_result(file_path, format!("读取文件失败：{e}"));
+        }
     };
+    timing_log(&format!(
+        "file={label} stage=read size={}B duration={}ms",
+        bytes.len(),
+        t_read.elapsed().as_millis()
+    ));
 
+    let t_hash = Instant::now();
     let fhash = file_hash(&bytes);
     let ckey = cache_key(&fhash, preset_name);
+    timing_log(&format!(
+        "file={label} stage=hash duration={}ms",
+        t_hash.elapsed().as_millis()
+    ));
 
     // 缓存命中（不区分引擎：同一文件 + 同一预设的结果，腾讯或大模型产出的都可用）
+    let t_cache = Instant::now();
     if use_cache
         && let Some(hit) = try_get_cache(app, &ckey)
         && same_item_names(&hit.item_names, item_names)
     {
+        timing_log(&format!(
+            "file={label} stage=cache hit=true duration={}ms",
+            t_cache.elapsed().as_millis()
+        ));
         return OcrFileResult {
             path,
             fields: hit.fields,
@@ -599,6 +676,10 @@ pub async fn recognize_one(
             engine: hit.engine,
         };
     }
+    timing_log(&format!(
+        "file={label} stage=cache hit=false duration={}ms",
+        t_cache.elapsed().as_millis()
+    ));
 
     // 大小检查（两家共用：腾讯云 base64 上限 10MB，也远低于各家大模型的图片限制）
     if bytes.len() > (MAX_BASE64_BYTES * 3 / 4 - 512) {
@@ -632,6 +713,7 @@ pub async fn recognize_one(
                     .map(|e| e.eq_ignore_ascii_case("pdf"))
                     .unwrap_or(false);
 
+                let t_encode = Instant::now();
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
 
                 // 构造请求 JSON
@@ -649,12 +731,21 @@ pub async fn recognize_one(
                     req["ItemNames"] = serde_json::json!(item_names);
                 }
                 let payload = serde_json::to_string(&req).unwrap_or_default();
+                let encode_ms = t_encode.elapsed().as_millis();
 
                 // 真实调用前过限流闸门（缓存命中走不到这里，不占配额）
+                let t_slot = Instant::now();
                 let _permit = acquire_api_slot().await;
+                let slot_ms = t_slot.elapsed().as_millis();
+                let t_call = Instant::now();
 
                 match call_tencent(&secret_id, &secret_key, &payload).await {
                     Ok(inner) => {
+                        timing_log(&format!(
+                            "file={label} stage=tencent result=ok encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B",
+                            t_call.elapsed().as_millis(),
+                            payload.len()
+                        ));
                         let mut fields = Vec::new();
                         if let Some(groups) = &inner.structural_list {
                             for g in groups {
@@ -690,11 +781,19 @@ pub async fn recognize_one(
                         return tencent_ok(path, fields, raw, false, Some("tencent".to_string()));
                     }
                     Err(te) => {
+                        let shown = te.display();
+                        timing_log(&format!(
+                            "file={label} stage=tencent result=err encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B code={} err={}",
+                            t_call.elapsed().as_millis(),
+                            payload.len(),
+                            te.code,
+                            shown.chars().take(200).collect::<String>()
+                        ));
                         if te.code.contains("ImageNoText") {
                             // 腾讯云连接正常、只是没识别到文字：不回退（避免同一文件双重计费）
-                            return err_result(file_path, te.display());
+                            return err_result(file_path, shown);
                         }
-                        tencent_error = Some(te.display());
+                        tencent_error = Some(shown);
                     }
                 }
             }

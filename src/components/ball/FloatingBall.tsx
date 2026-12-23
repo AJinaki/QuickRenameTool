@@ -54,6 +54,7 @@ import {
   HINT_VISIBLE_MS,
   probeHintText,
   useDropCacheProbe,
+  type HintUpdate,
 } from "./useDropCacheProbe";
 import { DebugHud, DropDebug } from "./debugHud";
 import { useAppConfig } from "../useAppConfig";
@@ -150,6 +151,13 @@ export function FloatingBall() {
   const [activity, setActivity] = useState(0);
   const leaveTimer = useRef<number | null>(null);
   const hintTimer = useRef<number | null>(null);
+  /** 当前提示条是否是「识别中」的常驻提示（只有它允许缓存探测更新） */
+  const recognizeHintActiveRef = useRef(false);
+  /** 每次拖入 / 普通提示递增：缓存探测异步返回时用它确认自己还属于当前提示 */
+  const hintSessionRef = useRef(0);
+  /** 识别计时 interval：常驻提示的「识别中，已耗时 N 秒」每秒刷新 */
+  const recognizeClockRef = useRef<{ timer: number; startedAt: number } | null>(null);
+  const [recognizeElapsed, setRecognizeElapsed] = useState<number | null>(null);
   const collapseSyncTimer = useRef<number | null>(null);
   /** 正在等路径旁路回传的那次拖入；null = 没有在等的（见 waitDroppedPaths） */
   const droppedPathsRef = useRef<{
@@ -170,6 +178,16 @@ export function FloatingBall() {
     }
   };
 
+  /** 停掉识别计时行（清 interval + 收起「识别中，已耗时」行） */
+  const stopRecognizeClock = useCallback(() => {
+    const clock = recognizeClockRef.current;
+    if (clock) {
+      window.clearInterval(clock.timer);
+      recognizeClockRef.current = null;
+    }
+    setRecognizeElapsed(null);
+  }, []);
+
   /** 提示条：显示 + 定时消失（默认 2.2s）。detail / tone 可省；同一句连触也能重播 */
   const showHint = useCallback(
     (
@@ -178,6 +196,10 @@ export function FloatingBall() {
       tone?: NonNullable<Hint>["tone"],
       ms = HINT_VISIBLE_MS,
     ) => {
+      // 普通提示出现时，识别提示（含计时）作废，避免旧的探测结果 / 完成回调再改它
+      recognizeHintActiveRef.current = false;
+      hintSessionRef.current += 1;
+      stopRecognizeClock();
       setHint({
         text,
         ...(detail !== undefined ? { detail } : {}),
@@ -187,7 +209,50 @@ export function FloatingBall() {
       hintTimer.current = window.setTimeout(() => setHint(null), ms);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stopRecognizeClock],
+  );
+
+  /**
+   * 识别中的常驻提示：不设定时消失，等识别完成由 finishRecognitionHint 关闭；
+   * 返回本次会话 token，缓存探测结果只有 token 对得上才允许更新提示内容。
+   */
+  const startRecognizingHint = useCallback(
+    (text: string, detail?: string) => {
+      recognizeHintActiveRef.current = true;
+      const token = ++hintSessionRef.current;
+      clearTimer(hintTimer);
+      setHint({ text, ...(detail !== undefined ? { detail } : {}) });
+      const prev = recognizeClockRef.current;
+      if (prev) window.clearInterval(prev.timer);
+      const startedAt = Date.now();
+      setRecognizeElapsed(0);
+      const timer = window.setInterval(() => {
+        setRecognizeElapsed(Math.floor((Date.now() - startedAt) / 1000));
+      }, 1000);
+      recognizeClockRef.current = { timer, startedAt };
+      return token;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
+  );
+
+  /** 缓存探测返回后更新识别提示的文案（会话已过期 / 已被普通提示替换则忽略） */
+  const updateRecognitionHint = useCallback((next: HintUpdate, token: number) => {
+    if (!recognizeHintActiveRef.current || token !== hintSessionRef.current) return;
+    setHint((prev) => (prev ? { ...prev, ...next } : prev));
+  }, []);
+
+  /** 识别完成（成功 / 失败 / 打开结果窗）：关掉计时与常驻提示 */
+  const finishRecognitionHint = useCallback(
+    (token: number) => {
+      if (token !== hintSessionRef.current) return;
+      recognizeHintActiveRef.current = false;
+      stopRecognizeClock();
+      clearTimer(hintTimer);
+      setHint(null);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [stopRecognizeClock],
   );
 
   /** 拖动全套（按下 / 移动 / 松手 + 全局兜底）；onInteract 在交互开始时收掉右键菜单 */
@@ -232,6 +297,8 @@ export function FloatingBall() {
       clearTimer(hintTimer);
       clearTimer(collapseSyncTimer);
       clearTimer(pulseTimer);
+      const clock = recognizeClockRef.current;
+      if (clock) window.clearInterval(clock.timer);
     };
   }, []);
 
@@ -320,7 +387,7 @@ export function FloatingBall() {
    * 识别期间又拖了一批：序号对不上，这一次的结果直接作废，不开窗。
    */
   const startRecognize = useCallback(
-    (files: DroppedFiles, preset: Preset) => {
+    (files: DroppedFiles, preset: Preset, hintToken: number) => {
       const seq = ++recognizeSeq.current;
       const recognized = recognize(seq, files, preset);
       clearTimer(collapseSyncTimer);
@@ -335,12 +402,14 @@ export function FloatingBall() {
         });
         void recognized.then((result) => {
           if (!result || seq !== recognizeSeq.current) return;
+          // 识别完成：常驻提示（含「已耗时」行）这时才关
+          finishRecognitionHint(hintToken);
           setPhase({ kind: "window" });
           void openRenameWindow(preset.Name, result.paths, result.ocr);
         });
       }, COLLAPSE_ANIM_MS);
     },
-    [recognize],
+    [recognize, finishRecognitionHint],
   );
 
   useFileDrop({
@@ -374,23 +443,27 @@ export function FloatingBall() {
       // 没对准预设球（松手在空白处 / 溢出节点）时明说用了默认预设，
       // 避免「为什么 0 命中」的困惑（缓存按文件+预设分开，预设变了就不算命中）
       const fallbackNote = chosen ? undefined : `使用默认预设「${presetName}」`;
-      const fallbackDetail = fallbackNote ? `${fallbackNote} · 识别中…` : undefined;
+      const contextDetail = fallbackNote ?? presetName;
 
-      // 提示条：拿得到真实路径就直接探缓存，告诉用户「几条是老结果」。
+      // 提示条：识别期间常驻（不自动消失），识别完成才关；第三行「识别中，已耗时」每秒刷新。
+      // 拿得到真实路径就直接探缓存，告诉用户「几条是老结果」。
       // 球窗口关着 dragDropEnabled，实际走的是 HTML5 + WebView2 路径旁路 ——
       // drop 这一瞬间 realPaths 是空的，先显示原文案，等旁路路径回来（几百毫秒内，
-      // 见 useDropCacheProbe 的旁路监听）再探测并更新成缓存命中数。
+      // 见 useDropCacheProbe 的旁路监听）再探测并更新成缓存命中数（token 对齐本次提示）。
+      const hintToken = startRecognizingHint(dropHintText(files, presetName), contextDetail);
       if (files.realPaths.length > 0) {
         void ocrCacheHits(filterAccepted(files.realPaths), presetName, preset.ItemNames)
           .then((probe) =>
-            showHint(probeHintText(probe), fallbackDetail ?? `${presetName} · 识别中…`),
+            updateRecognitionHint(
+              { text: probeHintText(probe), detail: contextDetail },
+              hintToken,
+            ),
           )
-          .catch(() =>
-            showHint(dropHintText(files, presetName), fallbackDetail ?? "识别中…"),
-          );
+          .catch(() => {
+            /* 探测失败就保留原文案 */
+          });
       } else {
-        showHint(dropHintText(files, presetName), fallbackDetail ?? "识别中…");
-        deferProbe(presetName, preset.ItemNames, fallbackNote);
+        deferProbe(presetName, preset.ItemNames, fallbackNote, hintToken);
       }
 
       // 识别在拖入这一刻就开始（路径一回来就发请求），藏在收起动画里跑；
@@ -398,7 +471,7 @@ export function FloatingBall() {
       setHover(-1);
       setDropActive(false);
       collapse();
-      startRecognize(files, preset);
+      startRecognize(files, preset, hintToken);
     },
     onRejected: () => {
       // 类型不符：不展开子球，只在球上方给红色提示（对齐 WPF 的红色 Toast）
@@ -420,7 +493,7 @@ export function FloatingBall() {
   });
 
   // HTML5 拖入时的缓存探测：等路径旁路把真实路径送回来再探（细节见 useDropCacheProbe）
-  const { deferProbe } = useDropCacheProbe(setHint);
+  const { deferProbe } = useDropCacheProbe(updateRecognitionHint);
 
   // ---------- 又一次启动（单实例，见 commands/window.rs 的 on_second_instance）----------
 
@@ -516,6 +589,9 @@ export function FloatingBall() {
             <b>{hint.text}</b>
           </div>
           {hint.detail && <div style={{ opacity: 0.7 }}>{hint.detail}</div>}
+          {recognizeElapsed !== null && (
+            <div style={{ opacity: 0.7 }}>识别中，已耗时 {recognizeElapsed} 秒</div>
+          )}
         </div>
       )}
 

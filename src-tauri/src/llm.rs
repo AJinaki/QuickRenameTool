@@ -10,13 +10,13 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::Deserialize;
 use tauri::Manager; // app.path() 需要（resource_dir）
 
-use crate::ocr::OcrField;
+use crate::ocr::{file_label, timing_log, OcrField};
 
 /// 请求级超时：大模型响应比腾讯云慢得多（带思考的模型要几十秒），不能依赖全局无超时
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -190,19 +190,31 @@ fn locate_pdfium(app: &tauri::AppHandle) -> Option<PathBuf> {
 /// 把 PDF 第 1 页渲染成 PNG 字节。
 /// 只传 `pdfium_dll: None` 表示没找到 dll —— 这类「环境缺库」与「PDF 本身坏了」要区分开，
 /// 前者可以降级直发原始 PDF，后者只能报错。
-fn render_first_page_png(bytes: &[u8], pdfium_dll: &PathBuf) -> Result<Vec<u8>, String> {
+fn render_first_page_png(
+    bytes: &[u8],
+    pdfium_dll: &PathBuf,
+    label: &str,
+) -> Result<Vec<u8>, String> {
     use pdfium_render::prelude::*;
 
+    let t_bind = Instant::now();
     let bindings =
         Pdfium::bind_to_library(pdfium_dll).map_err(|e| format!("加载 pdfium.dll 失败：{e}"))?;
     let pdfium = Pdfium::new(bindings);
+    let bind_ms = t_bind.elapsed().as_millis();
+
+    let t_load = Instant::now();
     let document = pdfium
         .load_pdf_from_byte_slice(bytes, None)
         .map_err(|e| format!("打开 PDF 失败：{e}"))?;
+    let load_ms = t_load.elapsed().as_millis();
+
+    let t_page = Instant::now();
     let page = document
         .pages()
         .get(0)
         .map_err(|e| format!("读取 PDF 第 1 页失败：{e}"))?;
+    let page_ms = t_page.elapsed().as_millis();
 
     // 按「长边 → PDF_RENDER_MAX_SIDE」等比缩放；页面尺寸单位是点（1/72 英寸）
     let w = page.width().value.max(1.0);
@@ -210,15 +222,24 @@ fn render_first_page_png(bytes: &[u8], pdfium_dll: &PathBuf) -> Result<Vec<u8>, 
     let scale = (PDF_RENDER_MAX_SIDE / w.max(h)).clamp(1.0, PDF_RENDER_MAX_SCALE);
     let config = PdfRenderConfig::new().scale_page_by_factor(scale);
 
+    let t_render = Instant::now();
     let bitmap = page
         .render_with_config(&config)
         .map_err(|e| format!("渲染 PDF 第 1 页失败：{e}"))?;
+    let render_ms = t_render.elapsed().as_millis();
+
+    let t_encode = Instant::now();
     let image = bitmap.as_image();
 
     let mut png = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| format!("编码 PNG 失败：{e}"))?;
+    timing_log(&format!(
+        "file={label} stage=pdf_render bind={bind_ms}ms load={load_ms}ms page={page_ms}ms render={render_ms}ms encode={}ms scale={scale:.2} png={}B",
+        t_encode.elapsed().as_millis(),
+        png.len()
+    ));
     Ok(png)
 }
 
@@ -233,12 +254,14 @@ async fn send_chat(
     prompt: &str,
     mime: &str,
     b64: &str,
+    label: &str,
 ) -> Result<String, String> {
     let url = completions_url(base_url);
     if url.is_empty() {
         return Err("接口地址为空".to_string());
     }
 
+    let t_encode = Instant::now();
     let body = serde_json::json!({
         "model": model_name,
         "stream": false,
@@ -251,10 +274,14 @@ async fn send_chat(
         }],
     });
     let payload = serde_json::to_string(&body).unwrap_or_default();
+    let encode_ms = t_encode.elapsed().as_millis();
 
     // 复用 ocr.rs 的限流闸门：回退路径也要控制并发，避免大批量拖入时打爆供应商
+    let t_slot = Instant::now();
     let _permit = crate::ocr::acquire_api_slot().await;
+    let slot_ms = t_slot.elapsed().as_millis();
 
+    let t_req = Instant::now();
     let resp = HTTP_CLIENT
         .post(&url)
         .timeout(REQUEST_TIMEOUT)
@@ -263,13 +290,34 @@ async fn send_chat(
         .body(payload)
         .send()
         .await
-        .map_err(|e| format!("请求失败：{e}"))?;
+        .map_err(|e| {
+            let msg = format!("请求失败：{e}");
+            timing_log(&format!(
+                "file={label} stage=llm_http result=err encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms b64={}B err={msg}",
+                t_req.elapsed().as_millis(),
+                b64.len()
+            ));
+            msg
+        })?;
 
     let status = resp.status();
-    let text = resp
-        .text()
-        .await
-        .map_err(|e| format!("读取响应失败：{e}"))?;
+    let text = resp.text().await.map_err(|e| {
+        let msg = format!("读取响应失败：{e}");
+        timing_log(&format!(
+            "file={label} stage=llm_http result=err encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms status={} b64={}B err={msg}",
+            t_req.elapsed().as_millis(),
+            status.as_u16(),
+            b64.len()
+        ));
+        msg
+    })?;
+    timing_log(&format!(
+        "file={label} stage=llm_http result=done encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms status={} model={model_name} b64={}B resp={}B",
+        t_req.elapsed().as_millis(),
+        status.as_u16(),
+        b64.len(),
+        text.len()
+    ));
     if !status.is_success() {
         return Err(format!(
             "HTTP {status}：{}",
@@ -394,6 +442,7 @@ pub async fn recognize(
     bytes: &[u8],
     item_names: &[String],
 ) -> Result<(Vec<OcrField>, String), String> {
+    let label = file_label(file_path);
     let (base_url, model_name, api_key) = read_llm_settings(app)?;
 
     let ext = std::path::Path::new(file_path)
@@ -404,9 +453,10 @@ pub async fn recognize(
 
     // 决定发什么：图片原样 base64；PDF 渲染第 1 页为 PNG（对齐腾讯云只看第 1 页）。
     // 没找到 pdfium.dll 时降级为直发原始 PDF —— 仅少数端点（如 Gemini 兼容层）支持。
+    let t_prepare = Instant::now();
     let (mime, payload): (&'static str, Vec<u8>) = if ext == "pdf" {
         match locate_pdfium(app) {
-            Some(dll) => match render_first_page_png(bytes, &dll) {
+            Some(dll) => match render_first_page_png(bytes, &dll, &label) {
                 Ok(png) => ("image/png", png),
                 Err(e) => return Err(e),
             },
@@ -418,9 +468,18 @@ pub async fn recognize(
         (mime, bytes.to_vec())
     };
 
+    let t_b64 = Instant::now();
     let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
+    timing_log(&format!(
+        "file={label} stage=llm_prepare mime={mime} source={}B payload={}B b64={}B prepare={}ms b64_encode={}ms",
+        bytes.len(),
+        payload.len(),
+        b64.len(),
+        t_prepare.elapsed().as_millis(),
+        t_b64.elapsed().as_millis()
+    ));
     let prompt = build_prompt(item_names);
-    let content = send_chat(&base_url, &model_name, &api_key, &prompt, mime, &b64).await?;
+    let content = send_chat(&base_url, &model_name, &api_key, &prompt, mime, &b64, &label).await?;
     Ok(parse_llm_content(&content))
 }
 
@@ -433,7 +492,7 @@ pub async fn test_connection(app: &tauri::AppHandle) -> String {
     };
     let prompt = "请直接回复：OK";
     let b64 = TINY_PNG.to_string();
-    match send_chat(&base_url, &model_name, &api_key, prompt, "image/png", &b64).await {
+    match send_chat(&base_url, &model_name, &api_key, prompt, "image/png", &b64, "llm_test").await {
         Ok(_) => format!("连接正常，模型 {model_name} 可用"),
         Err(e) => {
             if e.contains("HTTP 401") || e.contains("HTTP 403") {
