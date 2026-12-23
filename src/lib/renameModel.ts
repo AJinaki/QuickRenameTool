@@ -177,36 +177,109 @@ function isManual(s: RenameSession, i: number): boolean {
   return s.manualByFile[i] !== undefined;
 }
 
-/** 手动模式下点标签：追加 / 移除某一段（旧版 AddPart / RemovePart）。 */
+/** 手动模式下用于识别“原子段”的已知值：当前文件所有字段值 + 当前生效的关键词 + 本次操作值。 */
+function knownManualValues(s: RenameSession, i: number, extra: string): string[] {
+  const values: string[] = [];
+  const file = s.files[i];
+  if (file) {
+    for (const field of file.fields) {
+      values.push(field.value);
+    }
+  }
+  values.push(...keywordsFor(s, i), extra);
+  return values;
+}
+
+/**
+ * 手动模式下点标签：追加 / 移除某一段（旧版 AddPart / RemovePart）。
+ *
+ * 不能直接按分隔符 split：字段值本身可能含分隔符（例如日期 2029-10-17、
+ * 单据号 XS-2026-12-07-0041）。先用已知字段值 / 关键词做最长优先的原子段切分，
+ * 再按完整值比较，避免把日期拆成 2029 / 10 / 17 后既判不了重也删不掉。
+ */
 function applyPart(s: RenameSession, i: number, value: string, add: boolean): RenameSession {
   const separator = s.separator || "-";
   const text = s.manualByFile[i] ?? "";
+  const target = value.trim();
+  if (target.length === 0) return s;
+
+  const parts = splitManualParts(text, separator, knownManualValues(s, i, target));
   let next: string;
 
   if (add) {
     const trimmed = text.trim();
     if (trimmed.length === 0) {
-      next = value;
-    } else if (splitParts(trimmed, separator).includes(value)) {
+      next = target;
+    } else if (parts.includes(target)) {
       return s; // 已经有这一段了
     } else {
-      next = trimmed + separator + value;
+      next = trimmed + separator + target;
     }
   } else {
-    next = splitParts(text, separator)
-      .filter((p) => p !== value)
-      .join(separator);
+    if (!parts.includes(target)) return s;
+    next = parts.filter((p) => p !== target).join(separator);
   }
 
   return { ...s, manualByFile: replaceAt(s.manualByFile, i, next) };
 }
 
-/** 按分隔符把文件名拆成段（旧版 SplitParts）：去掉空白段，各段两端去空白。 */
-function splitParts(text: string, separator: string): string[] {
-  return text
-    .split(separator || "-")
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
+/**
+ * 手动文件名切段：已知值（日期、单号等）整体作为一个原子段，其余文本按分隔符切分。
+ * 已知值按最长优先匹配，避免 XS-2026-12-07-0041 里的 2026-12-07 被错当成单独一段。
+ */
+function splitManualParts(text: string, separator: string, knownValues: string[]): string[] {
+  const sep = separator || "-";
+  const input = text.trim();
+  if (input.length === 0) return [];
+
+  const known = [...new Set(knownValues.map((v) => v.trim()).filter((v) => v.length > 0))].sort(
+    (a, b) => b.length - a.length,
+  );
+  const parts: string[] = [];
+  let raw = "";
+
+  const flushRaw = (beforeKnown: boolean) => {
+    let s = raw;
+    raw = "";
+    if (beforeKnown) {
+      // 已知值前面的分隔符属于分隔符，不属于前一段
+      let changed = true;
+      while (changed) {
+        changed = false;
+        s = s.trimEnd();
+        if (sep.length > 0 && s.endsWith(sep)) {
+          s = s.slice(0, -sep.length);
+          changed = true;
+        }
+      }
+    }
+    s = s.trim();
+    if (s.length > 0) parts.push(s);
+  };
+
+  let i = 0;
+  while (i < input.length) {
+    const left = input.slice(0, i).trimEnd();
+    const boundaryBefore = i === 0 || (sep.length > 0 && left.endsWith(sep));
+    if (boundaryBefore) {
+      const match = known.find((v) => {
+        if (!input.startsWith(v, i)) return false;
+        const right = input.slice(i + v.length).trimStart();
+        return right.length === 0 || (sep.length > 0 && right.startsWith(sep));
+      });
+      if (match) {
+        flushRaw(true);
+        parts.push(match);
+        i += match.length;
+        if (sep.length > 0 && input.startsWith(sep, i)) i += sep.length;
+        continue;
+      }
+    }
+    raw += input[i];
+    i += 1;
+  }
+  flushRaw(false);
+  return parts;
 }
 
 /**
