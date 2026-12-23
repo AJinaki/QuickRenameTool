@@ -149,19 +149,19 @@ fn parse_llm_content(content: &str) -> (Vec<OcrField>, String) {
     (Vec::new(), trimmed.to_string())
 }
 
-/// 构造识别提示词。ItemNames 直接列在提示词里，引导模型按预设字段提取。
+/// 构造识别提示词。不只要求模型提取预设字段：让它先输出文档里所有明确字段，
+/// 同时用别名说明引导它把文档叫法不同的字段也抽出来，后续再在本地匹配回预设。
 fn build_prompt(item_names: &[String]) -> String {
-    let names = if item_names.is_empty() {
-        "（本次没有指定字段，只需识别全文）".to_string()
-    } else {
-        item_names.join("、")
-    };
+    let names = crate::fields::prompt_field_hints(item_names);
     format!(
-        "你是文件识别助手。请识别这份文件中的文字，并提取以下字段：{names}\n\
+        "你是文件识别助手。请识别这份文件中的文字，并提取文档中所有有明确字段名的字段信息。\n\
+         本次重点关注的预设字段：{names}\n\
          只输出一个 JSON 对象，不要输出任何解释文字或代码围栏，格式严格为：\n\
          {{\"fields\":[{{\"name\":\"字段名\",\"value\":\"字段值\"}}],\"raw_text\":\"按阅读顺序拼接的全文\"}}\n\
          要求：\n\
-         - fields 只包含文件中明确找到的字段，找不到的字段不要编造；\n\
+         - fields 要包含文档中所有能明确识别的字段，不要只限于预设字段；预设字段在文档里有同义叫法时（如 产品名称/商品名称）也要提取，name 使用文档中的字段名或对应预设字段名均可；\n\
+         - 找不到的字段不要编造，值为空或明显不存在的字段不要输出；\n\
+         - 同一字段在文档中有多个不同值时，每个值单独输出一条；\n\
          - value 保持原文，不要翻译或改写；\n\
          - raw_text 为识别出的全部文字。"
     )
@@ -703,10 +703,13 @@ mod tests {
     #[test]
     fn build_prompt_lists_item_names() {
         let prompt = build_prompt(&["合同编号".to_string(), "金额".to_string()]);
-        assert!(prompt.contains("合同编号、金额"));
+        assert!(prompt.contains("合同编号"));
+        assert!(prompt.contains("金额"));
+        assert!(prompt.contains("协议编号"), "应带出别名提示");
         assert!(prompt.contains("raw_text"));
+        assert!(prompt.contains("所有能明确识别的字段"));
         let prompt_empty = build_prompt(&[]);
-        assert!(prompt_empty.contains("没有指定字段"));
+        assert!(prompt_empty.contains("没有指定预设字段"));
     }
 
     #[test]

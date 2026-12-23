@@ -2,6 +2,7 @@ use tauri::Manager;
 
 mod commands;
 mod config;
+mod fields;
 mod llm;
 mod ocr;
 mod platform;

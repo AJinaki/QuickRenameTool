@@ -111,6 +111,10 @@ struct CacheEntry {
     item_names: Vec<String>,
     #[serde(rename = "Fields")]
     fields: Vec<OcrField>,
+    /// 引擎返回的原始字段（匹配预设字段之前）。缓存命中时用当前匹配规则重新归类，
+    /// 以后调整别名/包含规则不必重新调用 OCR。
+    #[serde(rename = "RawFields", default, skip_serializing_if = "Vec::is_empty")]
+    raw_fields: Vec<OcrField>,
     #[serde(rename = "RawText")]
     raw_text: String,
     /// 产生这条缓存结果的引擎；旧缓存没有该字段，读出来是 None
@@ -118,7 +122,7 @@ struct CacheEntry {
     engine: Option<String>,
 }
 
-const CACHE_SCHEMA: i32 = 1;
+const CACHE_SCHEMA: i32 = 2;
 const MAX_BASE64_BYTES: usize = 10 * 1024 * 1024;
 
 // ===== 腾讯云响应结构 =====
@@ -594,7 +598,14 @@ async fn recognize_with_llm(
     tencent_error: Option<&str>,
 ) -> OcrFileResult {
     match crate::llm::recognize(app, file_path, media, item_names).await {
-        Ok((fields, raw)) => {
+        Ok((raw_fields, raw)) => {
+            let fields = crate::fields::match_fields(item_names, &raw_fields);
+            timing_log(&format!(
+                "file={} stage=fields engine=llm raw={} matched={}",
+                file_label(file_path),
+                raw_fields.len(),
+                fields.len()
+            ));
             if use_cache {
                 save_cache(
                     app,
@@ -605,6 +616,7 @@ async fn recognize_with_llm(
                         preset_name: preset_name.to_string(),
                         item_names: item_names.to_vec(),
                         fields: fields.clone(),
+                        raw_fields,
                         raw_text: raw.clone(),
                         engine: Some("llm".to_string()),
                     },
@@ -668,9 +680,16 @@ pub async fn recognize_one(
             "file={label} stage=cache hit=true duration={}ms",
             t_cache.elapsed().as_millis()
         ));
+        // 有原始字段就按当前匹配规则重新归类（预设只调顺序也能立刻生效）；
+        // 兼容没有 RawFields 的新版旧条目时，按当前预设顺序整理已存字段。
+        let fields = if hit.raw_fields.is_empty() {
+            crate::fields::sort_fields_for_display(item_names, &hit.fields)
+        } else {
+            crate::fields::match_fields(item_names, &hit.raw_fields)
+        };
         return OcrFileResult {
             path,
-            fields: hit.fields,
+            fields,
             raw_text: hit.raw_text,
             from_cache: true,
             error: None,
@@ -730,7 +749,8 @@ pub async fn recognize_one(
                 let mut req = serde_json::json!({
                     "ImageBase64": media.b64.as_str(),
                     "ConfigId": "General",
-                    "ItemNamesShowMode": true,
+                    // false：输出默认字段 + 自定义字段（不再只返回强匹配的预设字段）
+                    "ItemNamesShowMode": false,
                     "ReturnFullText": true,
                     "EnableCoord": false,
                 });
@@ -739,7 +759,9 @@ pub async fn recognize_one(
                     req["PdfPageNumber"] = serde_json::json!(1);
                 }
                 if !item_names.is_empty() {
-                    req["ItemNames"] = serde_json::json!(item_names);
+                    // 预设字段名 + 内置别名一起发给引擎，尽量把文档里的同义字段也抽出来
+                    req["ItemNames"] =
+                        serde_json::json!(crate::fields::tencent_item_names(item_names));
                 }
                 let payload = serde_json::to_string(&req).unwrap_or_default();
                 let json_ms = t_json.elapsed().as_millis();
@@ -757,12 +779,18 @@ pub async fn recognize_one(
                             t_call.elapsed().as_millis(),
                             payload.len()
                         ));
-                        let mut fields = Vec::new();
+                        let mut raw_fields = Vec::new();
                         if let Some(groups) = &inner.structural_list {
                             for g in groups {
-                                collect(g, &mut fields);
+                                collect(g, &mut raw_fields);
                             }
                         }
+                        let fields = crate::fields::match_fields(item_names, &raw_fields);
+                        timing_log(&format!(
+                            "file={label} stage=fields engine=tencent raw={} matched={}",
+                            raw_fields.len(),
+                            fields.len()
+                        ));
                         let raw = inner
                             .word_list
                             .as_ref()
@@ -783,6 +811,7 @@ pub async fn recognize_one(
                                     preset_name: preset_name.to_string(),
                                     item_names: item_names.to_vec(),
                                     fields: fields.clone(),
+                                    raw_fields,
                                     raw_text: raw.clone(),
                                     engine: Some("tencent".to_string()),
                                 },

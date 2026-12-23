@@ -65,6 +65,7 @@ import {
   isFieldSelected,
   isKeywordSelected,
   nameFor,
+  orderFieldsForDisplay,
   type RenameFile,
   type RenamePreset,
 } from "../lib/renameModel";
@@ -90,11 +91,13 @@ export function RenamePage() {
   const filesForPanel = useMemo(() => {
     if (preview) return mockFilesFor(MOCK_PREVIEW_PATHS, preset.ItemNames);
     if (!request) return [];
-    // 整批识别失败（ocr 为 null）时仍按文件列表展示，字段为空，可以手改名
+    // 整批识别失败（ocr 为 null）时仍按文件列表展示，字段为空，可以手改名。
+    // 字段顺序按当前预设 ItemNames 排（设置页顺序只影响展示，不影响点击拼名顺序），
+    // 空值和「不存在」等占位值在这里隐藏，不占标签位置。
     return request.ocr
       ? request.ocr.files.map((r) => ({
           path: r.path,
-          fields: r.fields.map((f) => ({ name: f.name, value: f.value })),
+          fields: orderFieldsForDisplay(r.fields, preset.ItemNames),
         }))
       : request.paths.map((p) => ({ path: p, fields: [] }));
   }, [preview, preset.ItemNames, request]);
@@ -416,11 +419,11 @@ function RenamePanel({
                 />
               </div>
             </div>
-            {state.keywords.length === 0 ? (
+            {preset.keywords.length === 0 ? (
               <p className="rename-hint">预设里没有关键词</p>
             ) : (
               <div className="chip-row">
-                {state.keywords.map((k, i) => (
+                {preset.keywords.map((k, i) => (
                   <Chip
                     key={`${k}-${i}`}
                     pressed={isKeywordSelected(state, k)}

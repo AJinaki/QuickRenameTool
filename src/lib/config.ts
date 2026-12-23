@@ -14,7 +14,7 @@ export type ThemeMode = "light" | "dark" | "system";
 /** 预设（旧版的 KeywordPreset）。名称就是它的唯一标识。 */
 export type Preset = {
   Name: string;
-  /** 识别内容标签：文件名由这些字段按顺序拼成 */
+  /** 识别内容字段：数组顺序用于设置页和重命名页的标签展示；拼名仍按点击顺序 */
   ItemNames: string[];
   Keywords: string[];
   /** 开关「放在前面」 */

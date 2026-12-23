@@ -18,7 +18,7 @@ export type RenameFile = { path: string; fields: OcrField[] };
 
 /** 预设里与命名有关的部分（对应旧版 KeywordPreset）。 */
 export type RenamePreset = {
-  /** 关键词，顺序即显示顺序，也是文件名里的先后顺序 */
+  /** 关键词；数组顺序用于设置页与重命名页的标签展示，选中拼接仍按点击顺序 */
   keywords: string[];
   /** 开关「放在前面」：真 = 关键词排在最前 */
   keywordsFirst: boolean;
@@ -30,7 +30,6 @@ export type RenameSession = {
   files: RenameFile[];
   separator: string;
   index: number;
-  keywords: string[];
   keywordsFirst: boolean;
   keywordsShared: boolean;
   /** 共用模式下选中的关键词 */
@@ -53,7 +52,6 @@ export function createSession(
     files,
     separator,
     index: 0,
-    keywords: preset.keywords,
     keywordsFirst: preset.keywordsFirst,
     keywordsShared: preset.keywordsShared,
     sharedKeywords: [],
@@ -129,9 +127,9 @@ export function setKeywordsFirst(s: RenameSession, value: boolean): RenameSessio
 
 /**
  * 开关「所有文件共用」（旧版 MigrateKeywordsForScope）：
- * 独立 → 共用：各文件已选关键词取并集；
- * 共用 → 独立：把共用集合并进每个文件。
- * 两个方向都按预设顺序重排，来回切换不会丢选择。
+ * 独立 → 共用：各文件已选关键词取并集，按文件顺序 + 各文件内的点击顺序合并；
+ * 共用 → 独立：把共用集合追加到每个文件已选关键词之后。
+ * 合并后仍保留点击顺序，不按设置页顺序重排（设置页顺序只用于标签展示）。
  */
 export function setKeywordsShared(s: RenameSession, value: boolean): RenameSession {
   if (value === s.keywordsShared) return s;
@@ -139,12 +137,21 @@ export function setKeywordsShared(s: RenameSession, value: boolean): RenameSessi
   let sharedKeywords = s.sharedKeywords;
   let keywordsByFile = s.keywordsByFile;
   if (value) {
-    const union = new Set(keywordsByFile.flat());
-    sharedKeywords = s.keywords.filter((k) => union.has(k));
+    const merged: string[] = [];
+    for (const list of keywordsByFile) {
+      for (const keyword of list) {
+        if (!merged.includes(keyword)) merged.push(keyword);
+      }
+    }
+    sharedKeywords = merged;
   } else {
-    keywordsByFile = keywordsByFile.map((list) =>
-      presetOrder([...list, ...sharedKeywords], s.keywords),
-    );
+    keywordsByFile = keywordsByFile.map((list) => {
+      const merged = [...list];
+      for (const keyword of sharedKeywords) {
+        if (!merged.includes(keyword)) merged.push(keyword);
+      }
+      return merged;
+    });
   }
   return { ...s, keywordsShared: value, sharedKeywords, keywordsByFile };
 }
@@ -224,7 +231,85 @@ function replaceAt<T>(list: T[], i: number, value: T): T[] {
   return list.map((x, k) => (k === i ? value : x));
 }
 
-/** 按预设里的先后顺序重排关键词。 */
-function presetOrder(keywords: string[], order: string[]): string[] {
-  return order.filter((k) => keywords.includes(k));
+// ---------------------------------------------------------------- 识别字段展示
+
+const PLACEHOLDER_VALUES = new Set([
+  "-",
+  "--",
+  "—",
+  "——",
+  "/",
+  "无",
+  "暂无",
+  "不存在",
+  "未找到",
+  "未识别",
+  "未提及",
+  "未标注",
+  "未知",
+  "空",
+  "null",
+  "none",
+  "n/a",
+  "na",
+]);
+
+/** 字段名归一化：去空白、去括号补充、去标点、英文转小写（与后端 fields.rs 对齐）。 */
+export function normalizeFieldName(name: string): string {
+  let out = "";
+  let depth = 0;
+  for (const ch of name) {
+    if ("(（[【{".includes(ch)) {
+      depth += 1;
+      continue;
+    }
+    if (")）]】}".includes(ch)) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0 || /\s/.test(ch)) continue;
+    if (/[a-z0-9]/i.test(ch)) {
+      out += ch.toLowerCase();
+    } else if (/[\p{L}\p{N}]/u.test(ch)) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+export function isPlaceholderFieldValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return true;
+  const compact = trimmed.replace(/\s+/g, "");
+  const lower = compact.toLowerCase();
+  if (PLACEHOLDER_VALUES.has(lower)) return true;
+  return /^[-—_./\\·]+$/.test(lower);
+}
+
+/**
+ * 重命名页的字段展示顺序：按当前预设的 ItemNames 排，预设外的字段保留原顺序放后面；
+ * 只影响展示（和标签下标），选中后拼进文件名仍按用户的点击顺序。
+ */
+export function orderFieldsForDisplay(
+  fields: OcrField[],
+  itemNames: string[],
+): OcrField[] {
+  const rank = new Map<string, number>();
+  itemNames.forEach((name, i) => {
+    const key = normalizeFieldName(name);
+    if (key && !rank.has(key)) rank.set(key, i);
+  });
+  return fields
+    .map((field, i) => ({
+      field,
+      i,
+      rank: rank.get(normalizeFieldName(field.name)) ?? Number.MAX_SAFE_INTEGER,
+    }))
+    .filter(
+      ({ field }) =>
+        field.name.trim().length > 0 &&
+        !isPlaceholderFieldValue(field.value),
+    )
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(({ field }) => ({ name: field.name.trim(), value: field.value.trim() }));
 }
