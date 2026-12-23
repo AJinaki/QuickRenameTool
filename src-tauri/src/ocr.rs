@@ -1,4 +1,5 @@
 //! OCR 编排：腾讯云（ExtractDocMulti）与大模型（llm.rs）两条独立识别通道，都开时腾讯云优先。
+//! PDF 先在 `llm::prepare_media` 里渲染第 1 页为 JPEG，腾讯云与大模型共用这张图和 Base64。
 //!
 //! 腾讯云密钥从环境变量 `SECRET_ID` / `SECRET_KEY` 读取；调用签名走 TC3-HMAC-SHA256。
 
@@ -8,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -581,18 +581,19 @@ fn combine_errors(tencent: Option<&str>, llm: &str) -> String {
     }
 }
 
-/// 大模型通道：调 llm::recognize，成功则落缓存并返回；失败则把两边错误合并展示。
+/// 大模型通道：调用 llm::recognize，成功则落缓存并返回；失败则把两边错误合并展示。
+/// PDF 的首页渲染与 Base64 已由 `llm::prepare_media` 统一完成，这里直接复用。
 async fn recognize_with_llm(
     app: &tauri::AppHandle,
     file_path: &str,
-    bytes: &[u8],
+    media: &crate::llm::PreparedMedia,
     item_names: &[String],
     preset_name: &str,
     use_cache: bool,
     ckey: &str,
     tencent_error: Option<&str>,
 ) -> OcrFileResult {
-    match crate::llm::recognize(app, file_path, bytes, item_names).await {
+    match crate::llm::recognize(app, file_path, media, item_names).await {
         Ok((fields, raw)) => {
             if use_cache {
                 save_cache(
@@ -701,6 +702,10 @@ pub async fn recognize_one(
         return err_result(file_path, "腾讯云与大模型识别均已关闭，请在设置里开启其一");
     }
 
+    // ===== 发送素材准备（只做一次：PDF 首页渲染为 JPEG + Base64）=====
+    // 两个引擎共用同一份素材：腾讯云直接按图片识别，失败回退大模型时也不重复渲染/编码。
+    let media = crate::llm::prepare_media(app, file_path, &bytes, &label);
+
     // ===== 腾讯云（开关开着才参与）=====
     let mut tencent_error: Option<String> = None;
     if use_tencent {
@@ -712,26 +717,32 @@ pub async fn recognize_one(
                     .and_then(|e| e.to_str())
                     .map(|e| e.eq_ignore_ascii_case("pdf"))
                     .unwrap_or(false);
+                let input_kind = if media.rendered_pdf {
+                    "rendered_jpeg"
+                } else if is_pdf {
+                    "raw_pdf"
+                } else {
+                    "original"
+                };
 
-                let t_encode = Instant::now();
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-
-                // 构造请求 JSON
+                let t_json = Instant::now();
+                // 构造请求 JSON（Base64 直接复用 PreparedMedia，不重复编码）
                 let mut req = serde_json::json!({
-                    "ImageBase64": b64,
+                    "ImageBase64": media.b64.as_str(),
                     "ConfigId": "General",
                     "ItemNamesShowMode": true,
                     "ReturnFullText": true,
                     "EnableCoord": false,
                 });
-                if is_pdf {
+                // 只有降级发原始 PDF 时才指定第 1 页；渲染后的 JPEG 本身就是图片
+                if is_pdf && !media.rendered_pdf {
                     req["PdfPageNumber"] = serde_json::json!(1);
                 }
                 if !item_names.is_empty() {
                     req["ItemNames"] = serde_json::json!(item_names);
                 }
                 let payload = serde_json::to_string(&req).unwrap_or_default();
-                let encode_ms = t_encode.elapsed().as_millis();
+                let json_ms = t_json.elapsed().as_millis();
 
                 // 真实调用前过限流闸门（缓存命中走不到这里，不占配额）
                 let t_slot = Instant::now();
@@ -742,7 +753,7 @@ pub async fn recognize_one(
                 match call_tencent(&secret_id, &secret_key, &payload).await {
                     Ok(inner) => {
                         timing_log(&format!(
-                            "file={label} stage=tencent result=ok encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B",
+                            "file={label} stage=tencent result=ok input={input_kind} json={json_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B",
                             t_call.elapsed().as_millis(),
                             payload.len()
                         ));
@@ -783,7 +794,7 @@ pub async fn recognize_one(
                     Err(te) => {
                         let shown = te.display();
                         timing_log(&format!(
-                            "file={label} stage=tencent result=err encode={encode_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B code={} err={}",
+                            "file={label} stage=tencent result=err input={input_kind} json={json_ms}ms slot_wait={slot_ms}ms request={}ms payload={}B code={} err={}",
                             t_call.elapsed().as_millis(),
                             payload.len(),
                             te.code,
@@ -805,7 +816,7 @@ pub async fn recognize_one(
         return recognize_with_llm(
             app,
             file_path,
-            &bytes,
+            &media,
             item_names,
             preset_name,
             use_cache,

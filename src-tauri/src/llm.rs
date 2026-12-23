@@ -4,10 +4,9 @@
 //! 用户环境变量 `LLM_API_KEY` 读取（注册表实时读，进程环境变量兜底）。请求规格见
 //! docs/大模型OCR兼容性.md：content 数组 = text 提示词 + image_url（base64 data URL）；
 //! 不传 temperature/max_tokens，以最大化各家兼容。PDF 先用 pdfium（`src-tauri/pdfium.dll`）
-//! 把第 1 页渲染成 PNG 再发，与腾讯云路径的「只识别第 1 页」行为对齐；pdfium 不可用时
+//! 把第 1 页渲染成 JPEG（长边约 2000px），腾讯云与大模型共用这一张图；pdfium 不可用时
 //! 降级为直发原始 PDF（仅 Gemini 兼容层等少数端点支持）。
 
-use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -24,6 +23,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const PDF_RENDER_MAX_SIDE: f32 = 2000.0;
 /// 渲染放大倍数上限：小尺寸页面不无限放大（糊了也没信息量）
 const PDF_RENDER_MAX_SCALE: f32 = 3.0;
+/// 渲染结果 JPEG 质量：85 在 OCR 清晰度和请求体积之间比较均衡
+const PDF_JPEG_QUALITY: u8 = 85;
 
 /// 连接池复用：LLM 与腾讯云是不同主机，独立的 Client 各自维护连接池即可
 static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
@@ -49,7 +50,7 @@ fn completions_url(base_url: &str) -> String {
     }
 }
 
-/// 按扩展名给出 data URL 的 MIME。PDF 不在这张表里：它要先渲染成 PNG。
+/// 按扩展名给出 data URL 的 MIME。PDF 不在这张表里：它要先本地渲染成 JPEG。
 fn mime_for_ext(ext: &str) -> Option<&'static str> {
     match ext.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -187,10 +188,14 @@ fn locate_pdfium(app: &tauri::AppHandle) -> Option<PathBuf> {
     None
 }
 
-/// 把 PDF 第 1 页渲染成 PNG 字节。
-/// 只传 `pdfium_dll: None` 表示没找到 dll —— 这类「环境缺库」与「PDF 本身坏了」要区分开，
-/// 前者可以降级直发原始 PDF，后者只能报错。
-fn render_first_page_png(
+/// 计算渲染倍率：长边按目标像素等比缩放；不设最小倍率，大幅面页面也必须真正缩小。
+fn pdf_render_scale(page_w: f32, page_h: f32) -> f32 {
+    let long_side = page_w.max(page_h).max(1.0);
+    (PDF_RENDER_MAX_SIDE / long_side).min(PDF_RENDER_MAX_SCALE)
+}
+
+/// 把 PDF 第 1 页渲染成 JPEG 字节（长边约 `PDF_RENDER_MAX_SIDE` 像素）。
+fn render_first_page_jpeg(
     bytes: &[u8],
     pdfium_dll: &PathBuf,
     label: &str,
@@ -216,10 +221,11 @@ fn render_first_page_png(
         .map_err(|e| format!("读取 PDF 第 1 页失败：{e}"))?;
     let page_ms = t_page.elapsed().as_millis();
 
-    // 按「长边 → PDF_RENDER_MAX_SIDE」等比缩放；页面尺寸单位是点（1/72 英寸）
+    // 按「长边 → PDF_RENDER_MAX_SIDE」等比缩放；页面尺寸单位是点（1/72 英寸）。
+    // 不设缩放下限：A1/A0 等大幅面页面会真正缩到目标长边，避免渲染出超大位图和十几 MB 的图片。
     let w = page.width().value.max(1.0);
     let h = page.height().value.max(1.0);
-    let scale = (PDF_RENDER_MAX_SIDE / w.max(h)).clamp(1.0, PDF_RENDER_MAX_SCALE);
+    let scale = pdf_render_scale(w, h);
     let config = PdfRenderConfig::new().scale_page_by_factor(scale);
 
     let t_render = Instant::now();
@@ -227,26 +233,109 @@ fn render_first_page_png(
         .render_with_config(&config)
         .map_err(|e| format!("渲染 PDF 第 1 页失败：{e}"))?;
     let render_ms = t_render.elapsed().as_millis();
+    let pixel_w = bitmap.width();
+    let pixel_h = bitmap.height();
 
     let t_encode = Instant::now();
     let image = bitmap.as_image();
-
-    let mut png = Vec::new();
-    image
-        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|e| format!("编码 PNG 失败：{e}"))?;
+    let mut jpeg = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, PDF_JPEG_QUALITY);
+    encoder
+        .encode_image(&image)
+        .map_err(|e| format!("编码 JPEG 失败：{e}"))?;
     timing_log(&format!(
-        "file={label} stage=pdf_render bind={bind_ms}ms load={load_ms}ms page={page_ms}ms render={render_ms}ms encode={}ms scale={scale:.2} png={}B",
+        "file={label} stage=pdf_render bind={bind_ms}ms load={load_ms}ms page={page_ms}ms page_pt={w:.1}x{h:.1} render={render_ms}ms encode={}ms scale={scale:.3} pixels={pixel_w}x{pixel_h} jpeg={}B quality={PDF_JPEG_QUALITY}",
         t_encode.elapsed().as_millis(),
-        png.len()
+        jpeg.len()
     ));
-    Ok(png)
+    Ok(jpeg)
+}
+
+/// 腾讯云与大模型共用的发送素材。
+///
+/// PDF 在本地只渲染一次第 1 页为 JPEG，两个引擎复用同一份 Base64：
+/// - 腾讯云按 JPEG 图片发送（不再走其服务端 PDF 解析，也不传 `PdfPageNumber`）；
+/// - 腾讯云失败回退大模型时直接复用，不重复渲染/编码。
+pub(crate) struct PreparedMedia {
+    /// 送给模型的 MIME；无法判断（暂不支持的扩展名）时为 None
+    pub(crate) mime: Option<&'static str>,
+    /// 实际发送字节的 Base64
+    pub(crate) b64: String,
+    /// PDF 已被本地渲染成 JPEG（腾讯云应按图片发送，不传 `PdfPageNumber`）
+    pub(crate) rendered_pdf: bool,
+    /// 找到 pdfium 但渲染失败时的错误；大模型路径直接报此错（腾讯云仍可尝试原始 PDF）
+    pub(crate) pdf_render_error: Option<String>,
+}
+
+/// 准备发送素材：PDF 渲染首页为 JPEG，其余类型原样；并只做一次 Base64 编码。
+/// 没找到 pdfium.dll 或渲染失败时降级为原始 PDF（腾讯云仍可尝试；大模型按兼容性决定）。
+pub(crate) fn prepare_media(
+    app: &tauri::AppHandle,
+    file_path: &str,
+    bytes: &[u8],
+    label: &str,
+) -> PreparedMedia {
+    let ext = std::path::Path::new(file_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let t_prepare = Instant::now();
+    let mut rendered_pdf = false;
+    let mut pdf_render_error = None;
+
+    let (mime, payload): (Option<&'static str>, Vec<u8>) = if ext == "pdf" {
+        match locate_pdfium(app) {
+            Some(dll) => match render_first_page_jpeg(bytes, &dll, label) {
+                Ok(jpeg) => {
+                    rendered_pdf = true;
+                    (Some("image/jpeg"), jpeg)
+                }
+                Err(e) => {
+                    timing_log(&format!(
+                        "file={label} stage=pdf_render result=err fallback=application/pdf err={e}"
+                    ));
+                    pdf_render_error = Some(e);
+                    (Some("application/pdf"), bytes.to_vec())
+                }
+            },
+            None => {
+                timing_log(&format!(
+                    "file={label} stage=pdf_render result=skip fallback=application/pdf reason=no_pdfium"
+                ));
+                (Some("application/pdf"), bytes.to_vec())
+            }
+        }
+    } else {
+        (mime_for_ext(&ext), bytes.to_vec())
+    };
+    let prepare_ms = t_prepare.elapsed().as_millis();
+
+    let t_b64 = Instant::now();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
+    let b64_ms = t_b64.elapsed().as_millis();
+    timing_log(&format!(
+        "file={label} stage=media_prepare mime={} rendered_pdf={rendered_pdf} source={}B payload={}B b64={}B prepare={prepare_ms}ms b64_encode={b64_ms}ms",
+        mime.unwrap_or("none"),
+        bytes.len(),
+        payload.len(),
+        b64.len()
+    ));
+
+    PreparedMedia {
+        mime,
+        b64,
+        rendered_pdf,
+        pdf_render_error,
+    }
 }
 
 // ===== 请求 =====
 
 /// 发一次多模态 chat/completions，返回模型文本回复。
-/// `mime`/`b64` 由调用方决定（图片原样，或 PDF 渲染出的 PNG）。
+/// `mime`/`b64` 由调用方决定（图片原样，或 PDF 渲染出的 JPEG）。
 async fn send_chat(
     base_url: &str,
     model_name: &str,
@@ -435,11 +524,12 @@ fn read_llm_settings(app: &tauri::AppHandle) -> Result<(String, String, String),
     ))
 }
 
-/// 大模型识别一个文件。返回 (字段, 全文)；Err 为可直接展示的中文错误。
+/// 大模型识别一个已准备好的文件（PDF 首页渲染与 Base64 由 `prepare_media` 完成）。
+/// 返回 (字段, 全文)；Err 为可直接展示的中文错误。
 pub async fn recognize(
     app: &tauri::AppHandle,
     file_path: &str,
-    bytes: &[u8],
+    media: &PreparedMedia,
     item_names: &[String],
 ) -> Result<(Vec<OcrField>, String), String> {
     let label = file_label(file_path);
@@ -451,35 +541,28 @@ pub async fn recognize(
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    // 决定发什么：图片原样 base64；PDF 渲染第 1 页为 PNG（对齐腾讯云只看第 1 页）。
-    // 没找到 pdfium.dll 时降级为直发原始 PDF —— 仅少数端点（如 Gemini 兼容层）支持。
-    let t_prepare = Instant::now();
-    let (mime, payload): (&'static str, Vec<u8>) = if ext == "pdf" {
-        match locate_pdfium(app) {
-            Some(dll) => match render_first_page_png(bytes, &dll, &label) {
-                Ok(png) => ("image/png", png),
-                Err(e) => return Err(e),
-            },
-            None => ("application/pdf", bytes.to_vec()),
-        }
-    } else {
-        let mime =
-            mime_for_ext(&ext).ok_or_else(|| format!("大模型识别暂不支持该文件类型（.{ext}）"))?;
-        (mime, bytes.to_vec())
-    };
+    // 找到 pdfium 但渲染失败：沿用原行为直接报渲染错误，不把坏 PDF 直发给模型；
+    // 找不到 dll 时没有这个错误，保持「降级直发原始 PDF」的兼容路径。
+    if ext == "pdf"
+        && let Some(err) = &media.pdf_render_error
+    {
+        return Err(err.clone());
+    }
 
-    let t_b64 = Instant::now();
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&payload);
-    timing_log(&format!(
-        "file={label} stage=llm_prepare mime={mime} source={}B payload={}B b64={}B prepare={}ms b64_encode={}ms",
-        bytes.len(),
-        payload.len(),
-        b64.len(),
-        t_prepare.elapsed().as_millis(),
-        t_b64.elapsed().as_millis()
-    ));
+    let mime = media
+        .mime
+        .ok_or_else(|| format!("大模型识别暂不支持该文件类型（.{ext}）"))?;
     let prompt = build_prompt(item_names);
-    let content = send_chat(&base_url, &model_name, &api_key, &prompt, mime, &b64, &label).await?;
+    let content = send_chat(
+        &base_url,
+        &model_name,
+        &api_key,
+        &prompt,
+        mime,
+        &media.b64,
+        &label,
+    )
+    .await?;
     Ok(parse_llm_content(&content))
 }
 
@@ -542,6 +625,16 @@ mod tests {
     fn completions_url_empty_is_empty() {
         assert_eq!(completions_url("   "), "");
         assert_eq!(completions_url(""), "");
+    }
+
+    #[test]
+    fn pdf_render_scale_downscales_large_pages() {
+        // A0（3370×2384pt）：旧实现 clamp 下限 1.0 会不缩小，现在应按长边缩到 2000px
+        assert!((pdf_render_scale(3370.0, 2384.0) - 2000.0 / 3370.0).abs() < 1e-6);
+        // A4（595×842pt）：放大到长边 2000px
+        assert!((pdf_render_scale(595.0, 842.0) - 2000.0 / 842.0).abs() < 1e-6);
+        // 小页面最多放大 3 倍，不无限放大
+        assert_eq!(pdf_render_scale(100.0, 100.0), PDF_RENDER_MAX_SCALE);
     }
 
     #[test]

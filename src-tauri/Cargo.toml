@@ -37,10 +37,10 @@ sha2 = "0.11"
 chrono = "0.4"
 # OCR 限流闸门（Semaphore 并发槽 + QPS 睡眠等待）；tokio 已是 tauri 的传递依赖
 tokio = { version = "1", features = ["sync", "time"] }
-# 大模型 OCR 回退：PDF 首页渲染成 PNG（运行时加载 src-tauri/pdfium.dll，见 llm.rs）
+# 大模型 OCR 回退：PDF 首页渲染成 JPEG（运行时加载 src-tauri/pdfium.dll，见 llm.rs）
 pdfium-render = { version = "0.8", features = ["image"] }
-# PNG 编码（渲染出的位图 → PNG 字节）；版本要跟 pdfium-render 用的 image 保持一致
-image = { version = "0.25", default-features = false, features = ["png"] }
+# JPEG / PNG 编码（渲染出的位图 → 图片字节）；版本要跟 pdfium-render 用的 image 保持一致
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # Win32 平台层：只开实现悬浮球所必需的 feature
 # 注意：与 tauri 内部依赖的 windows 版本不一致也不会编译报错，

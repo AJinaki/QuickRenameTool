@@ -19,14 +19,14 @@
       "role": "user",
       "content": [
         {"type": "text", "text": "…识别提示词（含预设的字段名）…"},
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}}
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,…"}}
       ]
     }]
   }
   ```
 
 - 图片：png/jpg/jpeg 原样 base64（本程序限制单文件 10MB，远低于各家接口上限）
-- **PDF：先用内置 pdfium 把第 1 页渲染成 PNG 再发**。原因见下文「PDF 为什么走渲染」
+- **PDF：先用内置 pdfium 把第 1 页渲染成 JPEG（长边约 2000px，质量 85）再发**，腾讯云与大模型共用这一张图。原因见下文「PDF 为什么走渲染」
 - 响应：取 `choices[0].message.content`，按约定解析 `{"fields":[{"name","value"}],"raw_text":"全文"}`；模型没按约定输出时把回复整体当全文兜底
 - 不传 `temperature` / `max_tokens`，避免个别模型（思考型、推理型）拒绝参数
 
@@ -52,13 +52,13 @@
 - Anthropic 官方端点（`api.anthropic.com`）：协议是 `/v1/messages`，不是 OpenAI 兼容格式；要接 Claude 系列请走 OpenRouter 等兼容网关
 - 任何只提供原生 SDK（非 OpenAI 兼容层）的服务
 
-## PDF 为什么走「渲染成 PNG」
+## PDF 为什么走「渲染成 JPEG」
 
 OpenAI 兼容协议的 `image_url` 内容块对 PDF 原始数据（`data:application/pdf;base64,…`）的支持并不可靠：截至调研时点，主流端点的兼容层都不收（Gemini 兼容层明确不支持，需走各家自己的文件上传接口；OpenAI 的 PDF 输入走 Responses/Files API 而非 chat/completions 的 `image_url`）。
 
-把第 1 页渲染成 PNG 后，PDF 与图片走完全相同的请求，对上表所有模型都可用 —— 这也与腾讯云路径「PDF 只识别第 1 页」的行为一致。
+把第 1 页渲染成 JPEG 后，PDF 与图片走完全相同的请求，对上表所有模型都可用 —— 这也与腾讯云路径「PDF 只识别第 1 页」的行为一致。腾讯云官方同样支持 JPG/JPEG 图片输入，所以腾讯云路径也发送这张渲染图（不再发原始 PDF），避免服务端解析大幅面 PDF 失败；腾讯云失败回退大模型时直接复用同一份 Base64，不重复渲染或编码。
 
-pdfium.dll 随程序分发（BSD 许可，来自 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)）。若该 dll 缺失，程序会降级为直发原始 PDF（仅极少数端点可用），渲染失败或模型不支持时会给出明确错误。
+pdfium.dll 随程序分发（BSD 许可，来自 [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)）。若该 dll 缺失，程序会降级为直发原始 PDF（仅极少数端点可用）；找到 pdfium 但渲染失败时会给出明确错误。
 
 ## 各家图片尺寸限制（参考）
 
