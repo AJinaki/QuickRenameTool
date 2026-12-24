@@ -36,14 +36,6 @@
      下面是它们的官方默认值。 */
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Rename refresh overlay: always white frosted, independent of theme */
-  --refresh-overlay-bg: rgba(255, 255, 255, 0.74);
-  --refresh-overlay-blur: 18px;
-  --refresh-overlay-text: #3a3f47;
-  --refresh-overlay-text-hover: #1c2434;
-  --refresh-overlay-hover: rgba(16, 24, 40, 0.06);
-  --refresh-overlay-active: rgba(16, 24, 40, 0.1);
-
   --tabs-dur: 250ms;
 
   --acc-expand: 250ms;
@@ -123,6 +115,14 @@
 
   /* —— 弹窗遮罩（确认弹窗等） —— */
   --overlay: rgba(15, 23, 42, 0.4);
+
+  /* 重命名页面刷新遮罩 */
+  --refresh-overlay-bg: rgba(255, 255, 255, 0.74);
+  --refresh-overlay-blur: 5px;
+  --refresh-overlay-text: #3a3f47;
+  --refresh-overlay-text-hover: #1c2434;
+  --refresh-overlay-hover: rgba(16, 24, 40, 0.06);
+  --refresh-overlay-active: rgba(16, 24, 40, 0.1);
 
   /* —— 重命名页：结果页的成功色 —— */
   --ok: #35ba00;
@@ -240,6 +240,14 @@
 
   /* —— 弹窗遮罩（确认弹窗等） —— */
   --overlay: rgba(0, 0, 0, 0.55);
+
+  /* 重命名页面刷新遮罩 */
+  --refresh-overlay-bg: rgba(16, 18, 24, 0.75);
+  --refresh-overlay-blur: 5px;
+  --refresh-overlay-text: #b9b9b9;
+  --refresh-overlay-text-hover: #1c2434;
+  --refresh-overlay-hover: rgb(229 229 229 / 77%);
+  --refresh-overlay-active: rgba(16, 24, 40, 0.1);
 
   /* —— 重命名页：结果页的成功色 —— */
   --ok: #57c84a;

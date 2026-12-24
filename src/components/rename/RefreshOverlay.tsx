@@ -6,12 +6,21 @@
  * 通过 portal 挂到 body：不受 DistortionWave 的层叠上下文影响。
  */
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ThinkingOrb } from "thinking-orbs";
 
+import { getResolvedTheme, subscribeResolvedTheme } from "../../lib/theme";
+
 export function RefreshOverlay({ onCancel }: { onCancel: () => void }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const theme = useSyncExternalStore(subscribeResolvedTheme, getResolvedTheme);
+  // ThinkingOrb 的 color 只认颜色字面量，不解析 var(--text)；主题切换后从 tokens.css 读当前生效值
+  const orbColor = useMemo(
+    () =>
+      getComputedStyle(document.documentElement).getPropertyValue("--text").trim(),
+    [theme],
+  );
 
   useEffect(() => {
     cancelRef.current?.focus();
@@ -33,7 +42,14 @@ export function RefreshOverlay({ onCancel }: { onCancel: () => void }) {
       }}
     >
       <div className="rename-refresh-content">
-        <ThinkingOrb state="composing" size={64} theme="light" aria-hidden />
+        <ThinkingOrb
+          state="composing"
+          size={64}
+          theme={theme}
+          color={orbColor || undefined}
+          aria-hidden
+        />
+        <div>正在重新识别当前文件...</div>
         <button
           ref={cancelRef}
           type="button"

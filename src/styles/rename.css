@@ -614,7 +614,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 26px;
+  gap: 10px;
 }
 
 .rename-refresh-cancel {
