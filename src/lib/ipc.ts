@@ -214,6 +214,35 @@ export async function ocrRecognizeBatch(
   });
 }
 
+/** 单文件强制刷新结果：取消时 result 为 null */
+export type OcrRefreshOutcome = {
+  cancelled: boolean;
+  result: OcrFileResult | null;
+};
+
+/**
+ * 强制刷新单个文件的 OCR：跳过缓存读取，成功后覆盖缓存。
+ * 与 ocrCancelRefresh(taskId) 并发调用可取消；取消后不会写缓存、结果按 cancelled 返回。
+ */
+export async function ocrRefreshFile(
+  taskId: string,
+  path: string,
+  itemNames: string[],
+  presetName: string,
+): Promise<OcrRefreshOutcome> {
+  return invoke<OcrRefreshOutcome>("ocr_refresh_file", {
+    taskId,
+    path,
+    itemNames,
+    presetName,
+  });
+}
+
+/** 取消正在执行的单文件刷新任务（幂等；任务尚未注册时会先记下，注册时立即生效） */
+export async function ocrCancelRefresh(taskId: string): Promise<boolean> {
+  return invoke<boolean>("ocr_cancel_refresh", { taskId });
+}
+
 /** 缓存命中探测结果：这批文件里有几条已在缓存里 */
 export type OcrCacheProbe = {
   hits: number;

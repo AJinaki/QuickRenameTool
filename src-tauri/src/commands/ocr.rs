@@ -1,11 +1,13 @@
 //! OCR 相关 command：批量识别、缓存命中探测、测试连接、缓存管理。
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
-use crate::ocr;
+use crate::ocr::{self, OcrCancelToken, OcrFileResult};
 
 #[tauri::command]
 pub async fn ocr_recognize_batch(
@@ -24,7 +26,7 @@ pub async fn ocr_recognize_batch(
         let item_names = item_names.clone();
         let preset_name = preset_name.clone();
         handles.push(tauri::async_runtime::spawn(async move {
-            ocr::recognize_one(&app, &path, &item_names, &preset_name, true).await
+            ocr::recognize_one(&app, &path, &item_names, &preset_name).await
         }));
     }
 
@@ -67,6 +69,108 @@ pub async fn ocr_recognize_batch(
         warnings,
         cache_hits,
     })
+}
+
+/// 正在执行的单文件强制刷新任务（taskId → 取消令牌）。
+/// `pending` 兜住「取消请求比开始命令先到」的 IPC 竞态：开始命令注册时立刻消费并取消。
+#[derive(Default)]
+pub struct RefreshTasks(Mutex<RefreshTaskRegistry>);
+
+#[derive(Default)]
+struct RefreshTaskRegistry {
+    active: HashMap<String, OcrCancelToken>,
+    pending: HashMap<String, Instant>,
+}
+
+impl RefreshTasks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, RefreshTaskRegistry> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn insert(&self, task_id: String, token: OcrCancelToken) {
+        let mut registry = self.lock();
+        let pre_cancelled = registry.pending.remove(&task_id).is_some();
+        registry.active.insert(task_id, token.clone());
+        drop(registry);
+        if pre_cancelled {
+            token.cancel();
+        }
+    }
+
+    fn remove(&self, task_id: &str) {
+        let mut registry = self.lock();
+        registry.active.remove(task_id);
+        registry.pending.remove(task_id);
+    }
+
+    fn cancel(&self, task_id: &str) -> bool {
+        let mut registry = self.lock();
+        if let Some(token) = registry.active.get(task_id) {
+            let token = token.clone();
+            drop(registry);
+            token.cancel();
+            return true;
+        }
+        // 任务尚未注册（或刚结束）：记住这次取消，开始命令注册时会立刻消费。
+        // 只保留最近 30 秒，避免对已完成任务的迟到取消无限堆积。
+        registry
+            .pending
+            .retain(|_, at| at.elapsed() < std::time::Duration::from_secs(30));
+        registry.pending.insert(task_id.to_string(), Instant::now());
+        true
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrRefreshOutcome {
+    pub cancelled: bool,
+    pub result: Option<OcrFileResult>,
+}
+
+/// 强制刷新单个文件的 OCR：跳过缓存读取，成功后覆盖缓存。
+/// 取消通过 `ocr_cancel_refresh` 并发调用触发；被取消的调用返回 `cancelled: true`。
+#[tauri::command]
+pub async fn ocr_refresh_file(
+    app: AppHandle,
+    tasks: State<'_, RefreshTasks>,
+    task_id: String,
+    path: String,
+    item_names: Vec<String>,
+    preset_name: String,
+) -> Result<OcrRefreshOutcome, String> {
+    let token = OcrCancelToken::new();
+    tasks.insert(task_id.clone(), token.clone());
+
+    let work = ocr::recognize_one_refresh(&app, &path, &item_names, &preset_name, &token);
+    tokio::pin!(work);
+
+    let (cancelled, result) = tokio::select! {
+        biased;
+        _ = token.cancelled() => (true, None),
+        res = &mut work => (token.is_cancelled(), Some(res)),
+    };
+
+    tasks.remove(&task_id);
+    if cancelled {
+        Ok(OcrRefreshOutcome {
+            cancelled: true,
+            result: None,
+        })
+    } else {
+        Ok(OcrRefreshOutcome {
+            cancelled: false,
+            result,
+        })
+    }
+}
+
+/// 取消正在执行的单文件刷新任务（幂等；任务尚未注册时会先记下，注册时立即生效）
+#[tauri::command]
+pub fn ocr_cancel_refresh(tasks: State<'_, RefreshTasks>, task_id: String) -> bool {
+    tasks.cancel(&task_id)
 }
 
 /// 缓存命中探测结果（悬浮球 drop-hint 显示「已命中缓存 x/N」用）

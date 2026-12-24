@@ -171,6 +171,24 @@ export function setManual(s: RenameSession, text: string): RenameSession {
   return { ...s, manualByFile: replaceAt(s.manualByFile, s.index, text) };
 }
 
+/**
+ * 重新识别后替换某个文件的字段：只清空该文件旧的字段选择（下标已失效），
+ * 手动文件名、关键词选择和其他文件都保持原样。
+ */
+export function replaceFields(
+  s: RenameSession,
+  index: number,
+  fields: OcrField[],
+): RenameSession {
+  const file = s.files[index];
+  if (!file) return s;
+  return {
+    ...s,
+    files: replaceAt(s.files, index, { ...file, fields }),
+    fieldsByFile: replaceAt(s.fieldsByFile, index, []),
+  };
+}
+
 // ---------------------------------------------------------------- 内部工具
 
 function isManual(s: RenameSession, i: number): boolean {

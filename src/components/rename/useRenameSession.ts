@@ -11,8 +11,10 @@ import {
   setKeywordsFirst,
   setKeywordsShared,
   setManual,
+  replaceFields,
   toggleField,
   toggleKeyword,
+  type OcrField,
   type RenameFile,
   type RenamePreset,
   type RenameSession,
@@ -24,7 +26,8 @@ export type RenameAction =
   | { type: "keywords-first"; value: boolean }
   | { type: "keywords-shared"; value: boolean }
   | { type: "go-to"; index: number }
-  | { type: "manual"; text: string };
+  | { type: "manual"; text: string }
+  | { type: "replace-fields"; index: number; fields: OcrField[] };
 
 function reducer(s: RenameSession, a: RenameAction): RenameSession {
   switch (a.type) {
@@ -40,6 +43,8 @@ function reducer(s: RenameSession, a: RenameAction): RenameSession {
       return goTo(s, a.index);
     case "manual":
       return setManual(s, a.text);
+    case "replace-fields":
+      return replaceFields(s, a.index, a.fields);
   }
 }
 

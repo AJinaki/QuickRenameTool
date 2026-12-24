@@ -36,6 +36,14 @@
      下面是它们的官方默认值。 */
   --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
 
+  /* Rename refresh overlay: always white frosted, independent of theme */
+  --refresh-overlay-bg: rgba(255, 255, 255, 0.74);
+  --refresh-overlay-blur: 18px;
+  --refresh-overlay-text: #3a3f47;
+  --refresh-overlay-text-hover: #1c2434;
+  --refresh-overlay-hover: rgba(16, 24, 40, 0.06);
+  --refresh-overlay-active: rgba(16, 24, 40, 0.1);
+
   --tabs-dur: 250ms;
 
   --acc-expand: 250ms;
@@ -228,7 +236,7 @@
 
   /* —— 重命名页：关闭按钮的 × —— */
   --danger: #ff6b6e;
-  --danger-soft: #f6d9d9;
+  --danger-soft: rgb(250 120 120 / 40%);
 
   /* —— 弹窗遮罩（确认弹窗等） —— */
   --overlay: rgba(0, 0, 0, 0.55);

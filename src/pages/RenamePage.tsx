@@ -28,12 +28,13 @@
  * 窗口是 `decorations: false` 自绘的，所以关闭必须走自己的 command。
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
-import { PencilSparkles, X } from "lucide-react";
+import { PencilSparkles, RefreshCw, X } from "lucide-react";
 import { DistortionWave } from "distortion-waves";
 
 import { Chip } from "../components/rename/Chip";
+import { RefreshOverlay } from "../components/rename/RefreshOverlay";
 import { RenameBar } from "../components/rename/RenameBar";
 import { RenameResults } from "../components/rename/RenameResults";
 import { Switch } from "../components/ui/Switch";
@@ -49,6 +50,8 @@ import {
 } from "../lib/config";
 import {
   closeRenameWindow,
+  ocrCancelRefresh,
+  ocrRefreshFile,
   onRenameRequest,
   renameFile,
   takeRenameRequest,
@@ -73,13 +76,25 @@ import {
 /** 全部成功后自动关窗的等待：给结果页留一拍展示时间；有失败时不自动关 */
 const AUTO_CLOSE_MS = 3500;
 
+/** 刷新按钮的目标：由 RenamePanel 挂载时登记，按钮只管调用 */
+type RefreshTarget = { start: () => void };
+
+let refreshTaskSeq = 0;
+function newRefreshTaskId(): string {
+  refreshTaskSeq += 1;
+  return `ocr-refresh-${Date.now()}-${refreshTaskSeq}`;
+}
+
 export function RenamePage() {
   // 调试入口：?preview=rename 用示例配置和示例文件填充页面
   const preview = useMemo(() => debugParam("preview") === "rename", []);
   const loaded = useAppConfig();
-  const { request, ocrNotice, dismissNotice } = useRenameRequest(preview);
+  const { request, ocrNotice, dismissNotice, showNotice } =
+    useRenameRequest(preview);
   /** 离开结果页的出口：RenamePanel 挂载后登记，右上角的 × 先走它再关窗 */
   const leaveResultsRef = useRef<(() => void) | null>(null);
+  /** 重新识别当前文件的入口：同样由 RenamePanel 登记 */
+  const refreshRef = useRef<RefreshTarget | null>(null);
 
   const config = preview ? PREVIEW_CONFIG : loaded;
   // 这次用的预设：按悬浮球送来的名字找，找不到退回默认预设
@@ -104,6 +119,17 @@ export function RenamePage() {
 
   return (
     <div className="rename-root">
+      <button
+        type="button"
+        className="rename-refresh"
+        aria-label="重新识别当前文件"
+        title="重新识别当前文件"
+        disabled={paths.length === 0 && !preview}
+        onClick={() => refreshRef.current?.start()}
+      >
+        <RefreshCw size={17} strokeWidth={2.25} aria-hidden />
+      </button>
+
       <button
         type="button"
         className="rename-close"
@@ -131,8 +157,12 @@ export function RenamePage() {
           preview={preview}
           files={filesForPanel}
           preset={renamePreset}
+          presetName={preset.Name}
+          itemNames={preset.ItemNames}
           separator={config.Separator}
           leaveResultsRef={leaveResultsRef}
+          refreshRef={refreshRef}
+          onRefreshNotice={showNotice}
         />
       )}
 
@@ -164,11 +194,17 @@ function useRenameRequest(preview: boolean): {
   ocrNotice: { id: number; text: string } | null;
   /** 关掉当前警告 Toast */
   dismissNotice: () => void;
+  /** 显示一条警告 Toast（单文件刷新失败等场景） */
+  showNotice: (text: string) => void;
 } {
   const [request, setRequest] = useState<IncomingRequest | null>(null);
   const [ocrNotice, setOcrNotice] = useState<{ id: number; text: string } | null>(null);
   const seq = useRef(0);
   const noticeSeq = useRef(0);
+  const dismissNotice = useCallback(() => setOcrNotice(null), []);
+  const showNotice = useCallback((text: string) => {
+    setOcrNotice({ id: noticeSeq.current++, text });
+  }, []);
 
   useEffect(() => {
     if (preview) return;
@@ -202,7 +238,7 @@ function useRenameRequest(preview: boolean): {
     };
   }, [preview]);
 
-  return { request, ocrNotice, dismissNotice: () => setOcrNotice(null) };
+  return { request, ocrNotice, dismissNotice, showNotice };
 }
 
 /** 识别结果里要提示的那句话；没有要提示的返回 null。
@@ -267,19 +303,120 @@ function RenamePanel({
   preview,
   files,
   preset,
+  presetName,
+  itemNames,
   separator,
   leaveResultsRef,
+  refreshRef,
+  onRefreshNotice,
 }: {
   /** ?preview=rename 调试模式：不碰磁盘，结果用示例数据 */
   preview: boolean;
   files: RenameFile[];
   /** 当前预设里与命名有关的部分（关键词 + 两个开关） */
   preset: RenamePreset;
+  /** 当前预设名：强制刷新时作为缓存键的一部分 */
+  presetName: string;
+  /** 当前预设的识别字段：强制刷新时发给 OCR */
+  itemNames: string[];
   separator: string;
   /** 把「离开结果页」登记给右上角的 ×（见 RenamePage） */
   leaveResultsRef: RefObject<(() => void) | null>;
+  /** 把「重新识别当前文件」登记给右上角的刷新按钮 */
+  refreshRef: RefObject<RefreshTarget | null>;
+  /** 刷新失败 / 走了大模型时给一条 Toast */
+  onRefreshNotice: (text: string) => void;
 }) {
   const { state, dispatch } = useRenameSession(files, preset, separator);
+  const file = state.files[state.index] ?? state.files[0];
+  const fileIndex = state.index;
+
+  // 当前刷新任务：非 null 时显示遮罩；taskId 用来忽略已取消 / 已卸载任务的迟到结果
+  const [activeRefresh, setActiveRefresh] = useState<string | null>(null);
+  const activeTaskRef = useRef<string | null>(null);
+  const previewRefreshTimer = useRef<number | null>(null);
+
+  const cancelRefresh = () => {
+    const taskId = activeTaskRef.current;
+    if (!taskId) return;
+    activeTaskRef.current = null;
+    setActiveRefresh(null);
+    if (previewRefreshTimer.current !== null) {
+      window.clearTimeout(previewRefreshTimer.current);
+      previewRefreshTimer.current = null;
+    }
+    if (!preview) {
+      void ocrCancelRefresh(taskId).catch((err) => {
+        console.error("[RenamePage] 取消刷新任务失败", err);
+      });
+    }
+  };
+
+  const startRefresh = async () => {
+    if (!file || activeTaskRef.current) return;
+    const taskId = newRefreshTaskId();
+    activeTaskRef.current = taskId;
+    setActiveRefresh(taskId);
+
+    // 预览模式没有后端：只演示遮罩和取消失效，不改示例内容
+    if (preview) {
+      previewRefreshTimer.current = window.setTimeout(() => {
+        if (activeTaskRef.current !== taskId) return;
+        activeTaskRef.current = null;
+        previewRefreshTimer.current = null;
+        setActiveRefresh(null);
+      }, 2200);
+      return;
+    }
+
+    const targetIndex = fileIndex;
+    const targetPath = file.path;
+    try {
+      const outcome = await ocrRefreshFile(taskId, targetPath, itemNames, presetName);
+      if (activeTaskRef.current !== taskId) return;
+      activeTaskRef.current = null;
+      setActiveRefresh(null);
+      if (outcome.cancelled || !outcome.result) return;
+
+      const result = outcome.result;
+      if (result.error) {
+        onRefreshNotice(`重新识别失败：${result.error}`);
+        return;
+      }
+      dispatch({ type: "replace-fields", index: targetIndex, fields: result.fields });
+      if (result.engine === "llm") {
+        onRefreshNotice("当前文件由大模型识别");
+      }
+    } catch (err) {
+      if (activeTaskRef.current !== taskId) return;
+      activeTaskRef.current = null;
+      setActiveRefresh(null);
+      onRefreshNotice(`重新识别失败：${String(err)}`);
+    }
+  };
+
+  // 按钮只读最新一次渲染的 startRefresh；这个 effect 只在面板卸载 / 换请求时清理
+  const latestStartRefresh = useRef(startRefresh);
+  latestStartRefresh.current = startRefresh;
+  useEffect(() => {
+    refreshRef.current = { start: () => void latestStartRefresh.current() };
+    return () => {
+      refreshRef.current = null;
+      const taskId = activeTaskRef.current;
+      if (taskId) {
+        activeTaskRef.current = null;
+        if (!preview) {
+          void ocrCancelRefresh(taskId).catch((err) => {
+            console.error("[RenamePage] 卸载时取消刷新任务失败", err);
+          });
+        }
+      }
+      if (previewRefreshTimer.current !== null) {
+        window.clearTimeout(previewRefreshTimer.current);
+        previewRefreshTimer.current = null;
+      }
+    };
+  }, [preview, refreshRef]);
 
   // DistortionWave 的波浪从确认按钮上掀起来：ref 要在按钮和 wave 之间共享
   const confirmRef = useRef<HTMLButtonElement>(null);
@@ -308,7 +445,6 @@ function RenamePanel({
     };
   }, [leaveResultsRef]);
 
-  const file = files[state.index] ?? files[0];
   if (!file) {
     return (
       <RenameFrame>
@@ -335,8 +471,8 @@ function RenamePanel({
       // 预览模式不碰磁盘，用示例结果（成功/失败都有）方便手调结果页
       outcomes.push(...MOCK_RENAME_RESULTS);
     } else {
-      for (let i = 0; i < files.length; i++) {
-        outcomes.push(await renameFile(files[i].path, nameFor(state, i)));
+      for (let i = 0; i < state.files.length; i++) {
+        outcomes.push(await renameFile(state.files[i].path, nameFor(state, i)));
       }
     }
     setResults(outcomes);
@@ -350,9 +486,10 @@ function RenamePanel({
   };
 
   return (
-    <DistortionWave
-      className="rename-wave"
-      revealed={results !== null}
+    <>
+      <DistortionWave
+        className="rename-wave"
+        revealed={results !== null}
       source={confirmRef}
       type="vertical"
       palette="ocean"
@@ -367,7 +504,7 @@ function RenamePanel({
           onPrev={() => goTo(state.index - 1)}
           onNext={() => goTo(state.index + 1)}
           canPrev={state.index > 0}
-          canNext={state.index < files.length - 1}
+          canNext={state.index < state.files.length - 1}
           onConfirm={() => void confirmRename()}
           errorHint={errorHint}
           canConfirm={canConfirm}
@@ -436,6 +573,9 @@ function RenamePanel({
             )}
           </section>
       </RenameFrame>
-    </DistortionWave>
+      </DistortionWave>
+
+      {activeRefresh && <RefreshOverlay onCancel={cancelRefresh} />}
+    </>
   );
 }

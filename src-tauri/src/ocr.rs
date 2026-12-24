@@ -6,14 +6,15 @@
 use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager; // app.path() 需要（cache_dir）
-use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 // ===== 耗时诊断（临时定位 OCR 瓶颈用）=====
 
@@ -63,6 +64,82 @@ impl Drop for TotalTimer {
             self.label,
             self.start.elapsed().as_millis()
         ));
+    }
+}
+
+// ===== 刷新任务取消 =====
+
+/// 单文件强制刷新的取消令牌。取消与缓存提交共用同一把锁：
+/// 取消先拿到锁 → 后续不再写缓存；写缓存先拿到锁 → 这次结果已经完成。
+#[derive(Clone)]
+pub struct OcrCancelToken(Arc<OcrCancelInner>);
+
+struct OcrCancelInner {
+    state: Mutex<bool>,
+    tx: watch::Sender<bool>,
+}
+
+impl OcrCancelToken {
+    pub fn new() -> Self {
+        let (tx, _) = watch::channel(false);
+        Self(Arc::new(OcrCancelInner {
+            state: Mutex::new(false),
+            tx,
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn cancel(&self) {
+        let mut state = self.lock();
+        if *state {
+            return;
+        }
+        *state = true;
+        let _ = self.0.tx.send(true);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.lock()
+    }
+
+    /// 等取消信号；已经取消时立即返回。
+    pub async fn cancelled(&self) {
+        let mut rx = self.0.tx.subscribe();
+        loop {
+            if *rx.borrow_and_update() {
+                return;
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// 只有任务尚未取消时才执行提交（写缓存）。提交期间持锁，取消要等它写完。
+    fn commit_cache(&self, write: impl FnOnce()) -> bool {
+        let state = self.lock();
+        if *state {
+            return false;
+        }
+        write();
+        true
+    }
+}
+
+/// 普通批量识别不传取消令牌；刷新识别传令牌，取消后不再落缓存。
+fn write_cache(cancel: Option<&OcrCancelToken>, write: impl FnOnce()) -> bool {
+    match cancel {
+        Some(token) => token.commit_cache(write),
+        None => {
+            write();
+            true
+        }
     }
 }
 
@@ -261,19 +338,33 @@ fn try_get_cache(app: &tauri::AppHandle, key: &str) -> Option<CacheEntry> {
     Some(entry)
 }
 
+static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn save_cache(app: &tauri::AppHandle, key: &str, entry: &CacheEntry) {
     if let Some(dir) = cache_dir(app) {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("[ocr_cache] 建缓存目录失败 {}: {e}", dir.display());
         }
     }
-    match (cache_path(app, key), serde_json::to_string_pretty(entry)) {
-        (Some(path), Ok(json)) => {
-            if let Err(e) = std::fs::write(&path, json) {
-                eprintln!("[ocr_cache] 写缓存失败 {}: {e}", path.display());
-            }
-        }
-        _ => eprintln!("[ocr_cache] 写缓存跳过（路径解析或序列化失败）key={key}"),
+    let (Some(path), Ok(json)) = (cache_path(app, key), serde_json::to_string_pretty(entry)) else {
+        eprintln!("[ocr_cache] 写缓存跳过（路径解析或序列化失败）key={key}");
+        return;
+    };
+    // 先写同目录临时文件再替换，避免并发读取看到写了一半的缓存。
+    // 也保证刷新覆盖旧缓存时，失败不会留下截断的 JSON。
+    let tmp = path.with_file_name(format!(
+        "{}.{}.{}.tmp",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("cache"),
+        std::process::id(),
+        CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = std::fs::write(&tmp, json) {
+        eprintln!("[ocr_cache] 写缓存临时文件失败 {}: {e}", tmp.display());
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("[ocr_cache] 替换缓存失败 {}: {e}", path.display());
     }
 }
 
@@ -605,9 +696,10 @@ async fn recognize_with_llm(
     media: &crate::llm::PreparedMedia,
     item_names: &[String],
     preset_name: &str,
-    use_cache: bool,
+    write_cache_enabled: bool,
     ckey: &str,
     tencent_error: Option<&str>,
+    cancel: Option<&OcrCancelToken>,
 ) -> OcrFileResult {
     match crate::llm::recognize(app, file_path, media, item_names).await {
         Ok((raw_fields, raw)) => {
@@ -626,23 +718,20 @@ async fn recognize_with_llm(
                     combine_errors(tencent_error, DEGENERATE_FIELDS_ERROR),
                 );
             }
-            if use_cache {
-                save_cache(
-                    app,
-                    ckey,
-                    &CacheEntry {
-                        schema_version: CACHE_SCHEMA,
-                        saved_utc: chrono::Utc::now().to_rfc3339(),
-                        preset_name: preset_name.to_string(),
-                        item_names: item_names.to_vec(),
-                        fields: fields.clone(),
-                        raw_fields: crate::fields::strip_structural_placeholder_fields(
-                            &raw_fields,
-                        ),
-                        raw_text: raw.clone(),
-                        engine: Some("llm".to_string()),
-                    },
-                );
+            if write_cache_enabled {
+                let entry = CacheEntry {
+                    schema_version: CACHE_SCHEMA,
+                    saved_utc: chrono::Utc::now().to_rfc3339(),
+                    preset_name: preset_name.to_string(),
+                    item_names: item_names.to_vec(),
+                    fields: fields.clone(),
+                    raw_fields: crate::fields::strip_structural_placeholder_fields(
+                        &raw_fields,
+                    ),
+                    raw_text: raw.clone(),
+                    engine: Some("llm".to_string()),
+                };
+                write_cache(cancel, || save_cache(app, ckey, &entry));
             }
             tencent_ok(
                 file_path.to_string(),
@@ -656,12 +745,16 @@ async fn recognize_with_llm(
     }
 }
 
-pub async fn recognize_one(
+/// 识别单个文件。`read_cache` / `write_cache` 分开控制：
+/// 普通识别命中缓存也写缓存；刷新识别跳过读取但成功后覆盖缓存。
+async fn recognize_one_with(
     app: &tauri::AppHandle,
     file_path: &str,
     item_names: &[String],
     preset_name: &str,
-    use_cache: bool,
+    read_cache: bool,
+    write_cache_enabled: bool,
+    cancel: Option<&OcrCancelToken>,
 ) -> OcrFileResult {
     let label = file_label(file_path);
     let _total = TotalTimer::new(label.clone());
@@ -694,7 +787,7 @@ pub async fn recognize_one(
 
     // 缓存命中（不区分引擎：同一文件 + 同一预设的结果，腾讯或大模型产出的都可用）
     let t_cache = Instant::now();
-    if use_cache
+    if read_cache
         && let Some(hit) = try_get_cache(app, &ckey)
         && same_item_names(&hit.item_names, item_names)
     {
@@ -835,24 +928,21 @@ pub async fn recognize_one(
                             ));
                             tencent_error = Some(DEGENERATE_FIELDS_ERROR.to_string());
                         } else {
-                            if use_cache {
-                                save_cache(
-                                    app,
-                                    &ckey,
-                                    &CacheEntry {
-                                        schema_version: CACHE_SCHEMA,
-                                        saved_utc: chrono::Utc::now().to_rfc3339(),
-                                        preset_name: preset_name.to_string(),
-                                        item_names: item_names.to_vec(),
-                                        fields: fields.clone(),
-                                        raw_fields:
-                                            crate::fields::strip_structural_placeholder_fields(
-                                                &raw_fields,
-                                            ),
-                                        raw_text: raw.clone(),
-                                        engine: Some("tencent".to_string()),
-                                    },
-                                );
+                            if write_cache_enabled {
+                                let entry = CacheEntry {
+                                    schema_version: CACHE_SCHEMA,
+                                    saved_utc: chrono::Utc::now().to_rfc3339(),
+                                    preset_name: preset_name.to_string(),
+                                    item_names: item_names.to_vec(),
+                                    fields: fields.clone(),
+                                    raw_fields:
+                                        crate::fields::strip_structural_placeholder_fields(
+                                            &raw_fields,
+                                        ),
+                                    raw_text: raw.clone(),
+                                    engine: Some("tencent".to_string()),
+                                };
+                                write_cache(cancel, || save_cache(app, &ckey, &entry));
                             }
 
                             return tencent_ok(
@@ -892,15 +982,46 @@ pub async fn recognize_one(
             &media,
             item_names,
             preset_name,
-            use_cache,
+            write_cache_enabled,
             &ckey,
             tencent_error.as_deref(),
+            cancel,
         )
         .await;
     }
 
     // 走到这 = 腾讯云开着但失败、大模型关闭
     err_result(file_path, tencent_error.unwrap_or_default())
+}
+
+/// 普通单文件识别：优先读缓存，真实识别成功后写缓存。
+pub async fn recognize_one(
+    app: &tauri::AppHandle,
+    file_path: &str,
+    item_names: &[String],
+    preset_name: &str,
+) -> OcrFileResult {
+    recognize_one_with(app, file_path, item_names, preset_name, true, true, None).await
+}
+
+/// 强制刷新单文件：跳过缓存读取；成功后覆盖同键缓存。取消后不再提交缓存。
+pub async fn recognize_one_refresh(
+    app: &tauri::AppHandle,
+    file_path: &str,
+    item_names: &[String],
+    preset_name: &str,
+    cancel: &OcrCancelToken,
+) -> OcrFileResult {
+    recognize_one_with(
+        app,
+        file_path,
+        item_names,
+        preset_name,
+        false,
+        true,
+        Some(cancel),
+    )
+    .await
 }
 
 fn collect(group: &GroupInfo, fields: &mut Vec<OcrField>) {

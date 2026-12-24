@@ -44,6 +44,8 @@ pub fn run() {
             commands::config::presets_import,
             commands::config::presets_export,
             commands::ocr::ocr_recognize_batch,
+            commands::ocr::ocr_refresh_file,
+            commands::ocr::ocr_cancel_refresh,
             commands::ocr::ocr_cache_hits,
             commands::ocr::ocr_test_connection,
             commands::ocr::llm_test_connection,
@@ -54,6 +56,8 @@ pub fn run() {
         .setup(|app| {
             // 悬浮球交给重命名页的请求（生产者是 open_rename_window）
             app.manage(commands::rename_request::RenameRequestState::default());
+            // 重命名页单文件强制刷新任务（取消令牌表）
+            app.manage(commands::ocr::RefreshTasks::default());
             platform::init(app)?;
             Ok(())
         })

@@ -36,7 +36,7 @@ hex = "0.4"
 sha2 = "0.11"
 chrono = "0.4"
 # OCR 限流闸门（Semaphore 并发槽 + QPS 睡眠等待）；tokio 已是 tauri 的传递依赖
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 # 大模型 OCR 回退：PDF 首页渲染成 JPEG（运行时加载 src-tauri/pdfium.dll，见 llm.rs）
 pdfium-render = { version = "0.8", features = ["image"] }
 # JPEG / PNG 编码（渲染出的位图 → 图片字节）；版本要跟 pdfium-render 用的 image 保持一致

@@ -87,8 +87,8 @@
   display: flex;
   align-items: baseline;
   gap: 12px;
-  /* 给右上角的关闭按钮让位：关闭按钮浮在拖动区之上（z-index 30），点击不受影响 */
-  padding: var(--content-pad-top) calc(var(--content-pad-x) + 40px) 0 var(--content-pad-x);
+  /* 给右上角的刷新 + 关闭按钮让位：两个按钮浮在拖动区之上（z-index 30），点击不受影响 */
+  padding: var(--content-pad-top) calc(var(--content-pad-x) + 88px) 0 var(--content-pad-x);
   margin: calc(-1 * var(--content-pad-top)) calc(-1 * var(--content-pad-x)) 21px;
 }
 
@@ -525,13 +525,13 @@
   box-shadow: var(--float-shadow-hover), 0 0 0 3px var(--accent-soft);
 }
 
-/* ===== 关闭按钮 ===== */
+/* ===== 右上角按钮（刷新 + 关闭） ===== */
 
-/* 白色悬浮圆 + 柔和投影（质感参照设计稿图 2）；× 保持红色 */
-.rename-close {
+/* 白色悬浮圆 + 柔和投影（质感参照设计稿图 2）；两个按钮同尺寸，刷新在左、× 在右 */
+.rename-close,
+.rename-refresh {
   position: absolute;
   top: 15px;
-  right: 17px;
   z-index: 30;
   display: grid;
   place-items: center;
@@ -541,12 +541,21 @@
   border: 1px solid var(--float-border);
   border-radius: 999px;
   background: var(--float-bg);
-  color: var(--danger);
   box-shadow: var(--float-shadow);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: box-shadow 160ms ease, background-color 160ms ease,
-    transform 160ms ease;
+    color 160ms ease, transform 160ms ease;
+}
+
+.rename-close {
+  right: 17px;
+  color: var(--danger);
+}
+
+.rename-refresh {
+  right: 65px;
+  color: var(--text-secondary);
 }
 
 .rename-close:hover {
@@ -555,14 +564,94 @@
   transform: translateY(-1px);
 }
 
-.rename-close:active {
+.rename-refresh:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: var(--float-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.rename-close:active,
+.rename-refresh:active {
   box-shadow: var(--float-shadow-active);
   transform: translateY(0);
 }
 
-.rename-close:focus-visible {
+.rename-refresh:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: var(--float-shadow);
+  transform: none;
+}
+
+.rename-close:focus-visible,
+.rename-refresh:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+
+/* ===== 重新识别当前文件的遮罩 ===== */
+
+/* 铺满整个窗口（包括右上角按钮）；固定白色磨砂，不随深浅主题变化。
+   portal 到 body，z-index 高于页面内所有元素。 */
+.rename-refresh-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--refresh-overlay-bg);
+  -webkit-backdrop-filter: blur(var(--refresh-overlay-blur))
+    saturate(1.08);
+  backdrop-filter: blur(var(--refresh-overlay-blur)) saturate(1.08);
+  -webkit-user-select: none;
+  user-select: none;
+  animation: rename-refresh-overlay-in 180ms ease both;
+}
+
+.rename-refresh-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 26px;
+}
+
+.rename-refresh-cancel {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--refresh-overlay-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.rename-refresh-cancel:hover {
+  color: var(--refresh-overlay-text-hover);
+  background: var(--refresh-overlay-hover);
+}
+
+.rename-refresh-cancel:active {
+  background: var(--refresh-overlay-active);
+}
+
+.rename-refresh-cancel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@keyframes rename-refresh-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* ===== 结果页（DistortionWave 掀开后的第二视图） ===== */
@@ -697,7 +786,13 @@
   .rename-nav,
   .rename-bar,
   .rename-name,
-  .rename-close {
+  .rename-close,
+  .rename-refresh,
+  .rename-refresh-cancel {
     transition: none;
+  }
+
+  .rename-refresh-overlay {
+    animation: none;
   }
 }
